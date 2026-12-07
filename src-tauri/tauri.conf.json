@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "eve-indy-desk",
+  "productName": "Build My Stuff",
   "version": "0.1.0",
-  "identifier": "Build My Stuff",
+  "identifier": "com.constellate.buildmystuff",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "eve-indy-desk",
-        "width": 800,
-        "height": 600
+        "title": "Build My Stuff",
+        "width": 1000,
+        "height": 700
       }
     ],
     "security": {
