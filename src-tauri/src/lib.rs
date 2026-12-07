@@ -1,4 +1,5 @@
 mod db;
+mod auth;
 
 use db::DbState;
 use std::sync::Mutex;
@@ -84,7 +85,12 @@ pub fn run() {
                 api.prevent_close();
             }
         })
-        .invoke_handler(tauri::generate_handler![ping_db])
+        .invoke_handler(tauri::generate_handler![
+    ping_db,
+    auth::start_eve_login,
+    auth::get_characters,
+    auth::remove_character
+])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
