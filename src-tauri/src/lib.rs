@@ -1,12 +1,12 @@
-mod db;
 mod auth;
+mod db;
 
 use db::DbState;
 use std::sync::Mutex;
 use tauri::{
+    AppHandle, Manager, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent,
 };
 
 fn restore_main_window(app: &AppHandle) {
@@ -28,7 +28,9 @@ fn ping_db(state: tauri::State<'_, DbState>) -> Result<i64, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     #[cfg(desktop)]
     {
@@ -86,11 +88,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-    ping_db,
-    auth::start_eve_login,
-    auth::get_characters,
-    auth::remove_character
-])
+            ping_db,
+            auth::start_eve_login,
+            auth::get_characters,
+            auth::remove_character
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

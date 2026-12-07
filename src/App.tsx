@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
+import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 
 interface CharacterSummary {
   character_id: number;
@@ -13,6 +16,30 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [updating, setUpdating] = useState(false);
+
+  async function handleCheckUpdates() {
+    setUpdating(true);
+    setError("");
+    setMessage("Checking GitHub for updates...");
+    try {
+      const update = await check();
+      if (!update) {
+        setMessage(`You are on the latest version (v${appVersion}).`);
+        return;
+      }
+      setMessage(`Downloading v${update.version}...`);
+      await update.downloadAndInstall();
+      // On Windows, NSIS automatically exits and installs; relaunch is a safe fallback
+      await relaunch();
+    } catch (err) {
+      setMessage("");
+      setError(`Update check failed: ${String(err)}`);
+    } finally {
+      setUpdating(false);
+    }
+  }
 
   async function refreshCharacters() {
     try {
@@ -50,8 +77,9 @@ function App() {
     }
   }
 
-  useEffect(() => {
+useEffect(() => {
     refreshCharacters();
+    getVersion().then(setAppVersion).catch(() => {});
   }, []);
 
   return (
@@ -71,23 +99,23 @@ function App() {
           marginBottom: "1.5rem",
         }}
       >
-        <div>
-          <h1 style={{ margin: 0 }}>Build My Stuff</h1>
-          <p style={{ margin: "0.25rem 0 0", opacity: 0.7 }}>
-            {characters.length} linked EVE character(s)
-          </p>
+      
+<div style={{ display: "flex", gap: "0.5rem" }}>
+          <button onClick={handleCheckUpdates} disabled={updating}>
+            {updating ? "Updating..." : "Check for Updates"}
+          </button>
+          <button
+            onClick={handleAddCharacter}
+            disabled={loading}
+            style={{
+              padding: "0.65rem 1.1rem",
+              fontWeight: 600,
+              cursor: loading ? "wait" : "pointer",
+            }}
+          >
+            {loading ? "Waiting for EVE SSO..." : "+ Add EVE Character"}
+          </button>
         </div>
-        <button
-          onClick={handleAddCharacter}
-          disabled={loading}
-          style={{
-            padding: "0.65rem 1.1rem",
-            fontWeight: 600,
-            cursor: loading ? "wait" : "pointer",
-          }}
-        >
-          {loading ? "Waiting for EVE SSO..." : "+ Add EVE Character"}
-        </button>
       </header>
 
       {message && (

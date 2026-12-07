@@ -1,5 +1,5 @@
 use crate::db::{self, CharacterSummary, DbState};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -85,7 +85,9 @@ async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Resul
         // Ignore browser requests for /favicon.ico etc.
         if !path.starts_with("/callback") {
             let _ = stream
-                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
                 .await;
             continue;
         }
@@ -206,7 +208,9 @@ pub async fn start_eve_login(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("EVE SSO rejected token exchange ({status}): {text}"));
+        return Err(format!(
+            "EVE SSO rejected token exchange ({status}): {text}"
+        ));
     }
 
     let token: TokenResponse = resp
@@ -272,10 +276,7 @@ pub fn get_characters(state: State<'_, DbState>) -> Result<Vec<CharacterSummary>
 }
 
 #[tauri::command]
-pub fn remove_character(
-    state: State<'_, DbState>,
-    character_id: i64,
-) -> Result<(), String> {
+pub fn remove_character(state: State<'_, DbState>, character_id: i64) -> Result<(), String> {
     let conn = state.inner().0.lock().map_err(|e| e.to_string())?;
     db::delete_character(&conn, character_id).map_err(|e| e.to_string())
 }
