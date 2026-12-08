@@ -35,7 +35,7 @@
   },
 "plugins": {
     "updater": {
-      "pubkey": "YOUR_PUBLIC_KEY_ON_ONE_SINGLE_LINE",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5NUE4MDJFMTlFNzM0MjUKUldRbE5PY1pMb0JhbVdJRzdpaWpWQ0tYczFVbW9adEl3cGlDRFJPK2FlamRzL0lkeDQ5SzBBcUwK",
       "endpoints": [
         "https://github.com/clemsgorthub/build-my-stuff/releases/latest/download/latest.json"
       ],
