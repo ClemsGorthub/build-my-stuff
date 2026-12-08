@@ -4,6 +4,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
+type Tab = "overview" | "jobs" | "wallet" | "accounts";
+
 interface CharacterSummary {
   character_id: number;
   character_name: string;
@@ -11,13 +13,178 @@ interface CharacterSummary {
   added_at: number;
 }
 
+interface CharacterOverview {
+  character_id: number;
+  character_name: string;
+  wallet_balance: number;
+  mfg_active: number;
+  mfg_max: number;
+  sci_active: number;
+  sci_max: number;
+  rxn_active: number;
+  rxn_max: number;
+  updated_at: number;
+}
+
+interface JobView {
+  job_id: number;
+  character_id: number;
+  character_name: string;
+  activity_id: number;
+  activity_name: string;
+  item_name: string;
+  runs: number;
+  status: string;
+  start_date: string;
+  end_date: string;
+  facility_id: number;
+  cost: number;
+}
+
+interface JournalView {
+  id: number;
+  character_name: string;
+  date: string;
+  ref_type: string;
+  amount: number;
+  balance: number;
+  description: string;
+}
+
+interface TransactionView {
+  transaction_id: number;
+  character_name: string;
+  date: string;
+  item_name: string;
+  quantity: number;
+  unit_price: number;
+  total_isk: number;
+  is_buy: boolean;
+}
+
+interface DashboardData {
+  total_liquid_isk: number;
+  total_mfg_active: number;
+  total_mfg_max: number;
+  total_sci_active: number;
+  total_sci_max: number;
+  total_rxn_active: number;
+  total_rxn_max: number;
+  industry_fees_30d: number;
+  broker_and_tax_30d: number;
+  characters: CharacterOverview[];
+  jobs: JobView[];
+  journal: JournalView[];
+  transactions: TransactionView[];
+}
+
+interface SyncReport {
+  synced_characters: number;
+  resolved_names: number;
+  warnings: string[];
+}
+
+function formatIsk(value: number): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(2)}B ISK`;
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)}M ISK`;
+  return `${sign}${Math.round(abs).toLocaleString()} ISK`;
+}
+
+function formatCountdown(endIso: string, nowMs: number): string {
+  const diffSec = Math.floor((Date.parse(endIso) - nowMs) / 1000);
+  if (Number.isNaN(diffSec)) return endIso;
+  if (diffSec <= 0) return "READY";
+  const d = Math.floor(diffSec / 86400);
+  const h = Math.floor((diffSec % 86400) / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+function formatShortDate(iso: string): string {
+  return iso.replace("T", " ").replace("Z", " UTC");
+}
+
 function App() {
+  const [tab, setTab] = useState<Tab>("overview");
+  const [walletSubTab, setWalletSubTab] = useState<"transactions" | "journal">("transactions");
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [characters, setCharacters] = useState<CharacterSummary[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [syncing, setSyncing] = useState(false);
+  const [addingChar, setAddingChar] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
-  const [appVersion, setAppVersion] = useState<string>("");
-  const [updating, setUpdating] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  async function loadAll() {
+    try {
+      const [chars, data] = await Promise.all([
+        invoke<CharacterSummary[]>("get_characters"),
+        invoke<DashboardData>("get_dashboard_data"),
+      ]);
+      setCharacters(chars);
+      setDashboard(data);
+    } catch (err) {
+      setError(`Failed to load local data: ${String(err)}`);
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncing(true);
+    setError("");
+    setMessage("Syncing jobs, skills, and wallet from EVE ESI...");
+    try {
+      const report = await invoke<SyncReport>("sync_all_characters");
+      await loadAll();
+      if (report.warnings.length > 0) {
+        setMessage(
+          `Synced ${report.synced_characters} character(s) (${report.resolved_names} new item names).`
+        );
+        setError(report.warnings.join(" | "));
+      } else {
+        setMessage(
+          `Synced ${report.synced_characters} character(s) cleanly (${report.resolved_names} new item names resolved).`
+        );
+      }
+    } catch (err) {
+      setMessage("");
+      setError(`Sync failed: ${String(err)}`);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleAddCharacter() {
+    setAddingChar(true);
+    setError("");
+    setMessage("Browser opened — sign in with EVE SSO to link a character...");
+    try {
+      const added = await invoke<CharacterSummary>("start_eve_login");
+      setMessage(`Linked ${added.character_name}. Click Sync Now to fetch live data.`);
+      await loadAll();
+    } catch (err) {
+      setMessage("");
+      setError(String(err));
+    } finally {
+      setAddingChar(false);
+    }
+  }
+
+  async function handleRemoveCharacter(id: number, name: string) {
+    setError("");
+    try {
+      await invoke("remove_character", { characterId: id });
+      setMessage(`Removed ${name}`);
+      await loadAll();
+    } catch (err) {
+      setError(`Failed to remove character: ${String(err)}`);
+    }
+  }
 
   async function handleCheckUpdates() {
     setUpdating(true);
@@ -31,7 +198,6 @@ function App() {
       }
       setMessage(`Downloading v${update.version}...`);
       await update.downloadAndInstall();
-      // On Windows, NSIS automatically exits and installs; relaunch is a safe fallback
       await relaunch();
     } catch (err) {
       setMessage("");
@@ -41,155 +207,432 @@ function App() {
     }
   }
 
-  async function refreshCharacters() {
-    try {
-      const list = await invoke<CharacterSummary[]>("get_characters");
-      setCharacters(list);
-    } catch (err) {
-      setError(`Failed to load characters: ${String(err)}`);
-    }
-  }
-
-  async function handleAddCharacter() {
-    setLoading(true);
-    setError("");
-    setMessage("Browser opened — sign in with EVE SSO to link a character...");
-    try {
-      const added = await invoke<CharacterSummary>("start_eve_login");
-      setMessage(`Linked ${added.character_name} (${added.character_id})`);
-      await refreshCharacters();
-    } catch (err) {
-      setMessage("");
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleRemoveCharacter(id: number, name: string) {
-    setError("");
-    try {
-      await invoke("remove_character", { characterId: id });
-      setMessage(`Removed ${name}`);
-      await refreshCharacters();
-    } catch (err) {
-      setError(`Failed to remove character: ${String(err)}`);
-    }
-  }
-
-useEffect(() => {
-    refreshCharacters();
+  useEffect(() => {
+    loadAll();
     getVersion().then(setAppVersion).catch(() => {});
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
   }, []);
 
-  return (
-    <main
+  const navBtn = (id: Tab, label: string) => (
+    <button
+      key={id}
+      onClick={() => setTab(id)}
       style={{
-        padding: "2rem",
-        maxWidth: 760,
-        margin: "0 auto",
+        textAlign: "left",
+        padding: "0.65rem 0.9rem",
+        borderRadius: 6,
+        border: "none",
+        cursor: "pointer",
+        fontWeight: tab === id ? 700 : 500,
+        background: tab === id ? "#2563eb" : "transparent",
+        color: tab === id ? "#ffffff" : "inherit",
+      }}
+    >
+      {label}
+    </button>
+  );
+
+  const cardStyle: React.CSSProperties = {
+    padding: "1rem",
+    borderRadius: 8,
+    border: "1px solid #333",
+    background: "rgba(255,255,255,0.03)",
+  };
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        minHeight: "100vh",
         fontFamily: "system-ui, sans-serif",
       }}
     >
-      <header
+      {/* Sidebar */}
+      <aside
         style={{
+          width: 210,
+          padding: "1.25rem 1rem",
+          borderRight: "1px solid #333",
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: "1.5rem",
+          flexDirection: "column",
+          gap: "0.4rem",
+          flexShrink: 0,
         }}
       >
-      
-<div style={{ display: "flex", gap: "0.5rem" }}>
-          <button onClick={handleCheckUpdates} disabled={updating}>
-            {updating ? "Updating..." : "Check for Updates"}
-          </button>
+        <div style={{ marginBottom: "1rem" }}>
+          <div style={{ fontWeight: 700, fontSize: "1.1rem" }}>Build My Stuff</div>
+          <div style={{ fontSize: "0.8rem", opacity: 0.6 }}>
+            {appVersion ? `v${appVersion}` : ""} • {characters.length} alt(s)
+          </div>
+        </div>
+
+        {navBtn("overview", "Overview & Slots")}
+        {navBtn("jobs", `Active Jobs (${dashboard?.jobs.length ?? 0})`)}
+        {navBtn("wallet", "Wallet")}
+        {navBtn("accounts", "Accounts & Updates")}
+
+        <div style={{ marginTop: "auto", paddingTop: "1rem" }}>
           <button
-            onClick={handleAddCharacter}
-            disabled={loading}
+            onClick={handleSyncNow}
+            disabled={syncing || characters.length === 0}
             style={{
-              padding: "0.65rem 1.1rem",
+              width: "100%",
+              padding: "0.65rem",
               fontWeight: 600,
-              cursor: loading ? "wait" : "pointer",
+              cursor: syncing ? "wait" : "pointer",
             }}
           >
-            {loading ? "Waiting for EVE SSO..." : "+ Add EVE Character"}
+            {syncing ? "Syncing ESI..." : "Sync Now"}
           </button>
         </div>
-      </header>
+      </aside>
 
-      {message && (
-        <div
-          style={{
-            padding: "0.75rem 1rem",
-            marginBottom: "1rem",
-            borderRadius: 6,
-            background: "#1e3a2f",
-            color: "#d1fae5",
-          }}
-        >
-          {message}
-        </div>
-      )}
+      {/* Main Content */}
+      <main style={{ flex: 1, padding: "1.5rem 2rem", overflowX: "auto" }}>
+        {message && (
+          <div
+            style={{
+              padding: "0.7rem 1rem",
+              marginBottom: "1rem",
+              borderRadius: 6,
+              background: "#1e3a2f",
+              color: "#d1fae5",
+            }}
+          >
+            {message}
+          </div>
+        )}
 
-      {error && (
-        <div
-          style={{
-            padding: "0.75rem 1rem",
-            marginBottom: "1rem",
-            borderRadius: 6,
-            background: "#451a1a",
-            color: "#fecaca",
-          }}
-        >
-          {error}
-        </div>
-      )}
+        {error && (
+          <div
+            style={{
+              padding: "0.7rem 1rem",
+              marginBottom: "1rem",
+              borderRadius: 6,
+              background: "#451a1a",
+              color: "#fecaca",
+            }}
+          >
+            {error}
+          </div>
+        )}
 
-      <section>
-        {characters.length === 0 ? (
-          <p style={{ opacity: 0.75 }}>
-            No characters linked yet. Click <strong>+ Add EVE Character</strong> to
-            sign in via EVE SSO.
-          </p>
-        ) : (
-          <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "0.75rem" }}>
-            {characters.map((c) => (
-              <li
-                key={c.character_id}
+        {tab === "overview" && dashboard && (
+          <div>
+            <h2 style={{ marginTop: 0 }}>Pooled Overview</h2>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                gap: "0.85rem",
+                marginBottom: "1.5rem",
+              }}
+            >
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>Total Liquid ISK</div>
+                <div style={{ fontSize: "1.35rem", fontWeight: 700, marginTop: 4 }}>
+                  {formatIsk(dashboard.total_liquid_isk)}
+                </div>
+              </div>
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>Manufacturing Slots</div>
+                <div style={{ fontSize: "1.35rem", fontWeight: 700, marginTop: 4 }}>
+                  {dashboard.total_mfg_active} / {dashboard.total_mfg_max}
+                </div>
+              </div>
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>Science Slots</div>
+                <div style={{ fontSize: "1.35rem", fontWeight: 700, marginTop: 4 }}>
+                  {dashboard.total_sci_active} / {dashboard.total_sci_max}
+                </div>
+              </div>
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>Reaction Slots</div>
+                <div style={{ fontSize: "1.35rem", fontWeight: 700, marginTop: 4 }}>
+                  {dashboard.total_rxn_active} / {dashboard.total_rxn_max}
+                </div>
+              </div>
+            </div>
+
+            <h3>Per-Character Breakdown</h3>
+            {dashboard.characters.length === 0 ? (
+              <p style={{ opacity: 0.75 }}>
+                No characters linked yet. Open <strong>Accounts &amp; Updates</strong> to add your
+                first character.
+              </p>
+            ) : (
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.92rem" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #444" }}>
+                    <th style={{ padding: "0.5rem" }}>Character</th>
+                    <th style={{ padding: "0.5rem" }}>Liquid ISK</th>
+                    <th style={{ padding: "0.5rem" }}>Mfg</th>
+                    <th style={{ padding: "0.5rem" }}>Science</th>
+                    <th style={{ padding: "0.5rem" }}>Reactions</th>
+                    <th style={{ padding: "0.5rem" }}>Last Sync</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard.characters.map((c) => (
+                    <tr key={c.character_id} style={{ borderBottom: "1px solid #2a2a2a" }}>
+                      <td style={{ padding: "0.55rem", fontWeight: 600 }}>{c.character_name}</td>
+                      <td style={{ padding: "0.55rem" }}>{formatIsk(c.wallet_balance)}</td>
+                      <td style={{ padding: "0.55rem" }}>
+                        {c.mfg_active} / {c.mfg_max}
+                      </td>
+                      <td style={{ padding: "0.55rem" }}>
+                        {c.sci_active} / {c.sci_max}
+                      </td>
+                      <td style={{ padding: "0.55rem" }}>
+                        {c.rxn_active} / {c.rxn_max}
+                      </td>
+                      <td style={{ padding: "0.55rem", opacity: 0.7 }}>
+                        {c.updated_at > 0
+                          ? new Date(c.updated_at * 1000).toLocaleTimeString()
+                          : "Never"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {tab === "jobs" && dashboard && (
+          <div>
+            <h2 style={{ marginTop: 0 }}>Active Industry Jobs ({dashboard.jobs.length})</h2>
+            {dashboard.jobs.length === 0 ? (
+              <p style={{ opacity: 0.75 }}>
+                No active jobs cached. Click <strong>Sync Now</strong> to pull live jobs from ESI.
+              </p>
+            ) : (
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.9rem" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #444" }}>
+                    <th style={{ padding: "0.5rem" }}>Character</th>
+                    <th style={{ padding: "0.5rem" }}>Activity</th>
+                    <th style={{ padding: "0.5rem" }}>Item / Blueprint</th>
+                    <th style={{ padding: "0.5rem" }}>Runs</th>
+                    <th style={{ padding: "0.5rem" }}>Remaining</th>
+                    <th style={{ padding: "0.5rem" }}>Install Fee</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard.jobs.map((j) => {
+                    const remaining = formatCountdown(j.end_date, nowMs);
+                    const isReady = remaining === "READY" || j.status === "ready";
+                    return (
+                      <tr key={j.job_id} style={{ borderBottom: "1px solid #2a2a2a" }}>
+                        <td style={{ padding: "0.5rem" }}>{j.character_name}</td>
+                        <td style={{ padding: "0.5rem" }}>{j.activity_name}</td>
+                        <td style={{ padding: "0.5rem", fontWeight: 600 }}>{j.item_name}</td>
+                        <td style={{ padding: "0.5rem" }}>{j.runs}</td>
+                        <td
+                          style={{
+                            padding: "0.5rem",
+                            fontWeight: isReady ? 700 : 500,
+                            color: isReady ? "#4ade80" : "inherit",
+                          }}
+                        >
+                          {remaining}
+                        </td>
+                        <td style={{ padding: "0.5rem" }}>{formatIsk(j.cost)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {tab === "wallet" && dashboard && (
+          <div>
+            <h2 style={{ marginTop: 0 }}>Wallet &amp; Overhead</h2>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                gap: "0.85rem",
+                marginBottom: "1.25rem",
+              }}
+            >
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>Pooled Liquid ISK</div>
+                <div style={{ fontSize: "1.3rem", fontWeight: 700, marginTop: 4 }}>
+                  {formatIsk(dashboard.total_liquid_isk)}
+                </div>
+              </div>
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>30d Industry Job Fees</div>
+                <div style={{ fontSize: "1.3rem", fontWeight: 700, marginTop: 4 }}>
+                  {formatIsk(dashboard.industry_fees_30d)}
+                </div>
+              </div>
+              <div style={cardStyle}>
+                <div style={{ fontSize: "0.8rem", opacity: 0.7 }}>30d Broker &amp; Sales Tax</div>
+                <div style={{ fontSize: "1.3rem", fontWeight: 700, marginTop: 4 }}>
+                  {formatIsk(dashboard.broker_and_tax_30d)}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: "0.5rem", marginBottom: "1rem" }}>
+              <button
+                onClick={() => setWalletSubTab("transactions")}
+                style={{ fontWeight: walletSubTab === "transactions" ? 700 : 400 }}
+              >
+                Market Transactions ({dashboard.transactions.length})
+              </button>
+              <button
+                onClick={() => setWalletSubTab("journal")}
+                style={{ fontWeight: walletSubTab === "journal" ? 700 : 400 }}
+              >
+                Wallet Journal ({dashboard.journal.length})
+              </button>
+            </div>
+
+            {walletSubTab === "transactions" ? (
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #444" }}>
+                    <th style={{ padding: "0.45rem" }}>Date</th>
+                    <th style={{ padding: "0.45rem" }}>Character</th>
+                    <th style={{ padding: "0.45rem" }}>Side</th>
+                    <th style={{ padding: "0.45rem" }}>Item</th>
+                    <th style={{ padding: "0.45rem" }}>Qty</th>
+                    <th style={{ padding: "0.45rem" }}>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard.transactions.map((t) => (
+                    <tr key={t.transaction_id} style={{ borderBottom: "1px solid #2a2a2a" }}>
+                      <td style={{ padding: "0.45rem", opacity: 0.75 }}>{formatShortDate(t.date)}</td>
+                      <td style={{ padding: "0.45rem" }}>{t.character_name}</td>
+                      <td
+                        style={{
+                          padding: "0.45rem",
+                          fontWeight: 600,
+                          color: t.is_buy ? "#f87171" : "#4ade80",
+                        }}
+                      >
+                        {t.is_buy ? "BUY" : "SELL"}
+                      </td>
+                      <td style={{ padding: "0.45rem" }}>{t.item_name}</td>
+                      <td style={{ padding: "0.45rem" }}>{t.quantity.toLocaleString()}</td>
+                      <td style={{ padding: "0.45rem" }}>{formatIsk(t.total_isk)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #444" }}>
+                    <th style={{ padding: "0.45rem" }}>Date</th>
+                    <th style={{ padding: "0.45rem" }}>Character</th>
+                    <th style={{ padding: "0.45rem" }}>Type</th>
+                    <th style={{ padding: "0.45rem" }}>Amount</th>
+                    <th style={{ padding: "0.45rem" }}>Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard.journal.map((j) => (
+                    <tr key={j.id} style={{ borderBottom: "1px solid #2a2a2a" }}>
+                      <td style={{ padding: "0.45rem", opacity: 0.75 }}>{formatShortDate(j.date)}</td>
+                      <td style={{ padding: "0.45rem" }}>{j.character_name}</td>
+                      <td style={{ padding: "0.45rem" }}>{j.ref_type}</td>
+                      <td
+                        style={{
+                          padding: "0.45rem",
+                          fontWeight: 600,
+                          color: j.amount < 0 ? "#f87171" : "#4ade80",
+                        }}
+                      >
+                        {formatIsk(j.amount)}
+                      </td>
+                      <td style={{ padding: "0.45rem" }}>{formatIsk(j.balance)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {tab === "accounts" && (
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "1.25rem",
+              }}
+            >
+              <h2 style={{ margin: 0 }}>Linked EVE Characters</h2>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <button onClick={handleCheckUpdates} disabled={updating}>
+                  {updating ? "Updating..." : "Check for Updates"}
+                </button>
+                <button onClick={handleAddCharacter} disabled={addingChar}>
+                  {addingChar ? "Waiting for EVE SSO..." : "+ Add EVE Character"}
+                </button>
+              </div>
+            </div>
+
+            {characters.length === 0 ? (
+              <p style={{ opacity: 0.75 }}>No characters linked yet.</p>
+            ) : (
+              <ul
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "0.75rem 1rem",
-                  border: "1px solid #333",
-                  borderRadius: 8,
+                  listStyle: "none",
+                  padding: 0,
+                  margin: 0,
+                  display: "grid",
+                  gap: "0.75rem",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "0.85rem" }}>
-                  <img
-                    src={`https://images.evetech.net/characters/${c.character_id}/portrait?size=64`}
-                    alt={c.character_name}
-                    width={48}
-                    height={48}
-                    style={{ borderRadius: 6 }}
-                  />
-                  <div>
-                    <div style={{ fontWeight: 600 }}>{c.character_name}</div>
-                    <div style={{ fontSize: "0.85rem", opacity: 0.65 }}>
-                      ID: {c.character_id}
+                {characters.map((c) => (
+                  <li
+                    key={c.character_id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "0.75rem 1rem",
+                      border: "1px solid #333",
+                      borderRadius: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.85rem" }}>
+                      <img
+                        src={`https://images.evetech.net/characters/${c.character_id}/portrait?size=64`}
+                        alt={c.character_name}
+                        width={48}
+                        height={48}
+                        style={{ borderRadius: 6 }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{c.character_name}</div>
+                        <div style={{ fontSize: "0.85rem", opacity: 0.65 }}>
+                          ID: {c.character_id}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-                <button onClick={() => handleRemoveCharacter(c.character_id, c.character_name)}>
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
+                    <button onClick={() => handleRemoveCharacter(c.character_id, c.character_name)}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
-      </section>
-    </main>
+      </main>
+    </div>
   );
 }
 

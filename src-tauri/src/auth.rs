@@ -46,6 +46,68 @@ struct JwtClaims {
     scp: Option<ScopeClaim>,
 }
 
+pub async fn get_valid_access_token(
+    state: &DbState,
+    client: &reqwest::Client,
+    character_id: i64,
+) -> Result<String, String> {
+    let creds = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        db::get_character_tokens(&conn, character_id)
+            .map_err(|e| format!("Could not load tokens for {character_id}: {e}"))?
+    };
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64;
+
+    if creds.expires_at > now + 90 {
+        return Ok(creds.access_token);
+    }
+
+    let resp = client
+        .post(TOKEN_URL)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", creds.refresh_token.as_str()),
+            ("client_id", EVE_CLIENT_ID),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Token refresh failed for {}: {e}", creds.character_name))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "EVE SSO rejected refresh for {} ({status}) — re-link character: {text}",
+            creds.character_name
+        ));
+    }
+
+    let token: TokenResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid refresh JSON: {e}"))?;
+
+    let claims = decode_eve_jwt(&token.access_token)?;
+
+    {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        db::update_character_tokens(
+            &conn,
+            character_id,
+            &token.access_token,
+            &token.refresh_token,
+            claims.exp,
+        )
+        .map_err(|e| format!("Failed saving refreshed token: {e}"))?;
+    }
+
+    Ok(token.access_token)
+}
+
 fn random_base64url(len: usize) -> Result<String, String> {
     let mut bytes = vec![0u8; len];
     getrandom::fill(&mut bytes).map_err(|e| format!("RNG error: {e}"))?;

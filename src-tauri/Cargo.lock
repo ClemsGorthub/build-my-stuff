@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "eve-indy-desk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",

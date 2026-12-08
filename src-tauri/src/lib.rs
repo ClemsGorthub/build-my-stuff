@@ -1,4 +1,5 @@
 mod auth;
+mod esi;
 mod db;
 
 use db::DbState;
@@ -87,12 +88,14 @@ pub fn run() {
                 api.prevent_close();
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            ping_db,
-            auth::start_eve_login,
-            auth::get_characters,
-            auth::remove_character
-        ])
+.invoke_handler(tauri::generate_handler![
+    ping_db,
+    auth::start_eve_login,
+    auth::get_characters,
+    auth::remove_character,
+    esi::sync_all_characters,
+    esi::get_dashboard_data
+])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
