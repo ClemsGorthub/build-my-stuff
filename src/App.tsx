@@ -4,7 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
-type Tab = "overview" | "jobs" | "wallet" | "accounts";
+type Tab = "overview" | "jobs" | "blueprints" | "stockpile" | "wallet" | "accounts";
 
 interface CharacterSummary {
   character_id: number;
@@ -38,7 +38,29 @@ interface JobView {
   start_date: string;
   end_date: string;
   facility_id: number;
+  facility_name: string;
   cost: number;
+}
+
+interface BlueprintView {
+  item_id: number;
+  character_name: string;
+  item_name: string;
+  is_bpc: boolean;
+  material_efficiency: number;
+  time_efficiency: number;
+  runs: number;
+  stack_qty: number;
+  location_name: string;
+}
+
+interface AssetPoolView {
+  type_id: number;
+  item_name: string;
+  root_location_id: number;
+  location_name: string;
+  total_quantity: number;
+  owners: string;
 }
 
 interface JournalView {
@@ -74,6 +96,8 @@ interface DashboardData {
   broker_and_tax_30d: number;
   characters: CharacterOverview[];
   jobs: JobView[];
+  blueprints: BlueprintView[];
+  assets: AssetPoolView[];
   journal: JournalView[];
   transactions: TransactionView[];
 }
@@ -81,6 +105,7 @@ interface DashboardData {
 interface SyncReport {
   synced_characters: number;
   resolved_names: number;
+  resolved_locations: number;
   warnings: string[];
 }
 
@@ -111,6 +136,9 @@ function formatShortDate(iso: string): string {
 function App() {
   const [tab, setTab] = useState<Tab>("overview");
   const [walletSubTab, setWalletSubTab] = useState<"transactions" | "journal">("transactions");
+  const [bpSearch, setBpSearch] = useState("");
+  const [bpFilter, setBpFilter] = useState<"all" | "bpo" | "bpc">("all");
+  const [assetSearch, setAssetSearch] = useState("");
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const [appVersion, setAppVersion] = useState<string>("");
@@ -137,19 +165,14 @@ function App() {
   async function handleSyncNow() {
     setSyncing(true);
     setError("");
-    setMessage("Syncing jobs, skills, and wallet from EVE ESI...");
+    setMessage("Syncing jobs, blueprints, assets, structures, and wallet from EVE ESI...");
     try {
       const report = await invoke<SyncReport>("sync_all_characters");
       await loadAll();
+      const summary = `Synced ${report.synced_characters} character(s) (${report.resolved_names} new items, ${report.resolved_locations} new locations).`;
+      setMessage(summary);
       if (report.warnings.length > 0) {
-        setMessage(
-          `Synced ${report.synced_characters} character(s) (${report.resolved_names} new item names).`
-        );
         setError(report.warnings.join(" | "));
-      } else {
-        setMessage(
-          `Synced ${report.synced_characters} character(s) cleanly (${report.resolved_names} new item names resolved).`
-        );
       }
     } catch (err) {
       setMessage("");
@@ -240,6 +263,28 @@ function App() {
     background: "rgba(255,255,255,0.03)",
   };
 
+  const bpQuery = bpSearch.trim().toLowerCase();
+  const filteredBlueprints = (dashboard?.blueprints ?? []).filter((b) => {
+    if (bpFilter === "bpo" && b.is_bpc) return false;
+    if (bpFilter === "bpc" && !b.is_bpc) return false;
+    if (!bpQuery) return true;
+    return (
+      b.item_name.toLowerCase().includes(bpQuery) ||
+      b.character_name.toLowerCase().includes(bpQuery) ||
+      b.location_name.toLowerCase().includes(bpQuery)
+    );
+  });
+
+  const assetQuery = assetSearch.trim().toLowerCase();
+  const filteredAssets = (dashboard?.assets ?? []).filter((a) => {
+    if (!assetQuery) return true;
+    return (
+      a.item_name.toLowerCase().includes(assetQuery) ||
+      a.location_name.toLowerCase().includes(assetQuery) ||
+      a.owners.toLowerCase().includes(assetQuery)
+    );
+  });
+
   return (
     <div
       style={{
@@ -251,7 +296,7 @@ function App() {
       {/* Sidebar */}
       <aside
         style={{
-          width: 210,
+          width: 220,
           padding: "1.25rem 1rem",
           borderRight: "1px solid #333",
           display: "flex",
@@ -269,6 +314,8 @@ function App() {
 
         {navBtn("overview", "Overview & Slots")}
         {navBtn("jobs", `Active Jobs (${dashboard?.jobs.length ?? 0})`)}
+        {navBtn("blueprints", `Blueprints (${dashboard?.blueprints.length ?? 0})`)}
+        {navBtn("stockpile", `Stockpile (${dashboard?.assets.length ?? 0})`)}
         {navBtn("wallet", "Wallet")}
         {navBtn("accounts", "Accounts & Updates")}
 
@@ -414,6 +461,7 @@ function App() {
                     <th style={{ padding: "0.5rem" }}>Character</th>
                     <th style={{ padding: "0.5rem" }}>Activity</th>
                     <th style={{ padding: "0.5rem" }}>Item / Blueprint</th>
+                    <th style={{ padding: "0.5rem" }}>Location</th>
                     <th style={{ padding: "0.5rem" }}>Runs</th>
                     <th style={{ padding: "0.5rem" }}>Remaining</th>
                     <th style={{ padding: "0.5rem" }}>Install Fee</th>
@@ -428,6 +476,7 @@ function App() {
                         <td style={{ padding: "0.5rem" }}>{j.character_name}</td>
                         <td style={{ padding: "0.5rem" }}>{j.activity_name}</td>
                         <td style={{ padding: "0.5rem", fontWeight: 600 }}>{j.item_name}</td>
+                        <td style={{ padding: "0.5rem", opacity: 0.85 }}>{j.facility_name}</td>
                         <td style={{ padding: "0.5rem" }}>{j.runs}</td>
                         <td
                           style={{
@@ -444,6 +493,137 @@ function App() {
                   })}
                 </tbody>
               </table>
+            )}
+          </div>
+        )}
+
+        {tab === "blueprints" && dashboard && (
+          <div>
+            <h2 style={{ marginTop: 0 }}>Blueprints ({filteredBlueprints.length})</h2>
+            <div style={{ display: "flex", gap: "0.6rem", marginBottom: "1rem", flexWrap: "wrap" }}>
+              <input
+                type="text"
+                placeholder="Search blueprint, character, or structure..."
+                value={bpSearch}
+                onChange={(e) => setBpSearch(e.target.value)}
+                style={{ padding: "0.5rem 0.75rem", minWidth: 280 }}
+              />
+              {(["all", "bpo", "bpc"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  onClick={() => setBpFilter(mode)}
+                  style={{ fontWeight: bpFilter === mode ? 700 : 400 }}
+                >
+                  {mode.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
+            {filteredBlueprints.length === 0 ? (
+              <p style={{ opacity: 0.75 }}>
+                No matching blueprints. Click <strong>Sync Now</strong> to pull personal BPOs and
+                BPCs.
+              </p>
+            ) : (
+              <>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid #444" }}>
+                      <th style={{ padding: "0.45rem" }}>Blueprint</th>
+                      <th style={{ padding: "0.45rem" }}>Type</th>
+                      <th style={{ padding: "0.45rem" }}>ME</th>
+                      <th style={{ padding: "0.45rem" }}>TE</th>
+                      <th style={{ padding: "0.45rem" }}>Runs</th>
+                      <th style={{ padding: "0.45rem" }}>Owner</th>
+                      <th style={{ padding: "0.45rem" }}>Location</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredBlueprints.slice(0, 300).map((b) => (
+                      <tr key={b.item_id} style={{ borderBottom: "1px solid #2a2a2a" }}>
+                        <td style={{ padding: "0.45rem", fontWeight: 600 }}>
+                          {b.item_name}
+                          {b.stack_qty > 1 ? ` (x${b.stack_qty})` : ""}
+                        </td>
+                        <td
+                          style={{
+                            padding: "0.45rem",
+                            fontWeight: 600,
+                            color: b.is_bpc ? "#60a5fa" : "#facc15",
+                          }}
+                        >
+                          {b.is_bpc ? "BPC" : "BPO"}
+                        </td>
+                        <td style={{ padding: "0.45rem" }}>{b.material_efficiency}%</td>
+                        <td style={{ padding: "0.45rem" }}>{b.time_efficiency}%</td>
+                        <td style={{ padding: "0.45rem" }}>{b.runs < 0 ? "∞" : b.runs}</td>
+                        <td style={{ padding: "0.45rem" }}>{b.character_name}</td>
+                        <td style={{ padding: "0.45rem", opacity: 0.85 }}>{b.location_name}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {filteredBlueprints.length > 300 && (
+                  <p style={{ fontSize: "0.82rem", opacity: 0.7 }}>
+                    Showing first 300 of {filteredBlueprints.length} blueprints — use search to
+                    filter.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === "stockpile" && dashboard && (
+          <div>
+            <h2 style={{ marginTop: 0 }}>Pooled Stockpile ({filteredAssets.length} stacks)</h2>
+            <div style={{ marginBottom: "1rem" }}>
+              <input
+                type="text"
+                placeholder="Search mineral, component, structure, or character..."
+                value={assetSearch}
+                onChange={(e) => setAssetSearch(e.target.value)}
+                style={{ padding: "0.5rem 0.75rem", minWidth: 320 }}
+              />
+            </div>
+
+            {filteredAssets.length === 0 ? (
+              <p style={{ opacity: 0.75 }}>
+                No assets cached yet. Click <strong>Sync Now</strong> to pull personal hangars and
+                containers.
+              </p>
+            ) : (
+              <>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid #444" }}>
+                      <th style={{ padding: "0.45rem" }}>Item</th>
+                      <th style={{ padding: "0.45rem" }}>Total Qty</th>
+                      <th style={{ padding: "0.45rem" }}>Location</th>
+                      <th style={{ padding: "0.45rem" }}>Characters</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredAssets.slice(0, 300).map((a) => (
+                      <tr
+                        key={`${a.type_id}-${a.root_location_id}`}
+                        style={{ borderBottom: "1px solid #2a2a2a" }}
+                      >
+                        <td style={{ padding: "0.45rem", fontWeight: 600 }}>{a.item_name}</td>
+                        <td style={{ padding: "0.45rem" }}>{a.total_quantity.toLocaleString()}</td>
+                        <td style={{ padding: "0.45rem", opacity: 0.85 }}>{a.location_name}</td>
+                        <td style={{ padding: "0.45rem", opacity: 0.75 }}>{a.owners}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {filteredAssets.length > 300 && (
+                  <p style={{ fontSize: "0.82rem", opacity: 0.7 }}>
+                    Showing first 300 of {filteredAssets.length} pooled stacks — use search to
+                    narrow down.
+                  </p>
+                )}
+              </>
             )}
           </div>
         )}
