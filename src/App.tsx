@@ -169,7 +169,7 @@ function App() {
     try {
       const report = await invoke<SyncReport>("sync_all_characters");
       await loadAll();
-      const summary = `Synced ${report.synced_characters} character(s) (${report.resolved_names} new items, ${report.resolved_locations} new locations).`;
+      const summary = `Synced ${report.synced_characters} character(s) (${report.resolved_names} new items, ${report.resolved_locations ?? 0} new locations).`;
       setMessage(summary);
       if (report.warnings.length > 0) {
         setError(report.warnings.join(" | "));
@@ -313,9 +313,9 @@ function App() {
         </div>
 
         {navBtn("overview", "Overview & Slots")}
-        {navBtn("jobs", `Active Jobs (${dashboard?.jobs.length ?? 0})`)}
-        {navBtn("blueprints", `Blueprints (${dashboard?.blueprints.length ?? 0})`)}
-        {navBtn("stockpile", `Stockpile (${dashboard?.assets.length ?? 0})`)}
+        {navBtn("jobs", `Active Jobs (${dashboard?.jobs?.length ?? 0})`)}
+        {navBtn("blueprints", `Blueprints (${dashboard?.blueprints?.length ?? 0})`)}
+        {navBtn("stockpile", `Stockpile (${dashboard?.assets?.length ?? 0})`)}
         {navBtn("wallet", "Wallet")}
         {navBtn("accounts", "Accounts & Updates")}
 
@@ -403,7 +403,7 @@ function App() {
             </div>
 
             <h3>Per-Character Breakdown</h3>
-            {dashboard.characters.length === 0 ? (
+            {(dashboard.characters?.length ?? 0) === 0 ? (
               <p style={{ opacity: 0.75 }}>
                 No characters linked yet. Open <strong>Accounts &amp; Updates</strong> to add your
                 first character.
@@ -421,7 +421,7 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {dashboard.characters.map((c) => (
+                  {(dashboard.characters ?? []).map((c) => (
                     <tr key={c.character_id} style={{ borderBottom: "1px solid #2a2a2a" }}>
                       <td style={{ padding: "0.55rem", fontWeight: 600 }}>{c.character_name}</td>
                       <td style={{ padding: "0.55rem" }}>{formatIsk(c.wallet_balance)}</td>
@@ -449,8 +449,8 @@ function App() {
 
         {tab === "jobs" && dashboard && (
           <div>
-            <h2 style={{ marginTop: 0 }}>Active Industry Jobs ({dashboard.jobs.length})</h2>
-            {dashboard.jobs.length === 0 ? (
+            <h2 style={{ marginTop: 0 }}>Active Industry Jobs ({dashboard.jobs?.length ?? 0})</h2>
+            {(dashboard.jobs?.length ?? 0) === 0 ? (
               <p style={{ opacity: 0.75 }}>
                 No active jobs cached. Click <strong>Sync Now</strong> to pull live jobs from ESI.
               </p>
@@ -468,7 +468,7 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {dashboard.jobs.map((j) => {
+                  {(dashboard.jobs ?? []).map((j) => {
                     const remaining = formatCountdown(j.end_date, nowMs);
                     const isReady = remaining === "READY" || j.status === "ready";
                     return (
@@ -664,13 +664,13 @@ function App() {
                 onClick={() => setWalletSubTab("transactions")}
                 style={{ fontWeight: walletSubTab === "transactions" ? 700 : 400 }}
               >
-                Market Transactions ({dashboard.transactions.length})
+                Market Transactions ({dashboard.transactions?.length ?? 0})
               </button>
               <button
                 onClick={() => setWalletSubTab("journal")}
                 style={{ fontWeight: walletSubTab === "journal" ? 700 : 400 }}
               >
-                Wallet Journal ({dashboard.journal.length})
+                Wallet Journal ({dashboard.journal?.length ?? 0})
               </button>
             </div>
 
@@ -687,7 +687,7 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {dashboard.transactions.map((t) => (
+                  {(dashboard.transactions ?? []).map((t) => (
                     <tr key={t.transaction_id} style={{ borderBottom: "1px solid #2a2a2a" }}>
                       <td style={{ padding: "0.45rem", opacity: 0.75 }}>{formatShortDate(t.date)}</td>
                       <td style={{ padding: "0.45rem" }}>{t.character_name}</td>
@@ -719,7 +719,7 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {dashboard.journal.map((j) => (
+                  {(dashboard.journal ?? []).map((j) => (
                     <tr key={j.id} style={{ borderBottom: "1px solid #2a2a2a" }}>
                       <td style={{ padding: "0.45rem", opacity: 0.75 }}>{formatShortDate(j.date)}</td>
                       <td style={{ padding: "0.45rem" }}>{j.character_name}</td>

@@ -56,6 +56,30 @@ pub struct NewTransactionRow {
     pub location_id: i64,
 }
 
+pub struct NewBlueprintRow {
+    pub item_id: i64,
+    pub character_id: i64,
+    pub type_id: i64,
+    pub location_id: i64,
+    pub root_location_id: i64,
+    pub location_flag: String,
+    pub quantity: i64,
+    pub time_efficiency: i64,
+    pub material_efficiency: i64,
+    pub runs: i64,
+}
+
+pub struct NewAssetRow {
+    pub item_id: i64,
+    pub character_id: i64,
+    pub type_id: i64,
+    pub location_id: i64,
+    pub root_location_id: i64,
+    pub location_flag: String,
+    pub quantity: i64,
+    pub is_singleton: bool,
+}
+
 #[derive(Serialize)]
 pub struct CharacterOverview {
     pub character_id: i64,
@@ -83,7 +107,31 @@ pub struct JobView {
     pub start_date: String,
     pub end_date: String,
     pub facility_id: i64,
+    pub facility_name: String,
     pub cost: f64,
+}
+
+#[derive(Serialize)]
+pub struct BlueprintView {
+    pub item_id: i64,
+    pub character_name: String,
+    pub item_name: String,
+    pub is_bpc: bool,
+    pub material_efficiency: i64,
+    pub time_efficiency: i64,
+    pub runs: i64,
+    pub stack_qty: i64,
+    pub location_name: String,
+}
+
+#[derive(Serialize)]
+pub struct AssetPoolView {
+    pub type_id: i64,
+    pub item_name: String,
+    pub root_location_id: i64,
+    pub location_name: String,
+    pub total_quantity: i64,
+    pub owners: String,
 }
 
 #[derive(Serialize)]
@@ -122,6 +170,8 @@ pub struct DashboardData {
     pub broker_and_tax_30d: f64,
     pub characters: Vec<CharacterOverview>,
     pub jobs: Vec<JobView>,
+    pub blueprints: Vec<BlueprintView>,
+    pub assets: Vec<AssetPoolView>,
     pub journal: Vec<JournalView>,
     pub transactions: Vec<TransactionView>,
 }
@@ -152,6 +202,12 @@ pub fn init_db(db_path: PathBuf) -> Result<Connection> {
             name    TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS location_names (
+            location_id INTEGER PRIMARY KEY,
+            name        TEXT NOT NULL,
+            updated_at  INTEGER NOT NULL DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS character_stats (
             character_id    INTEGER PRIMARY KEY,
             wallet_balance  REAL NOT NULL DEFAULT 0,
@@ -175,6 +231,30 @@ pub fn init_db(db_path: PathBuf) -> Result<Connection> {
             cost               REAL NOT NULL DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS blueprints (
+            item_id              INTEGER PRIMARY KEY,
+            character_id         INTEGER NOT NULL,
+            type_id              INTEGER NOT NULL,
+            location_id          INTEGER NOT NULL,
+            root_location_id     INTEGER NOT NULL,
+            location_flag        TEXT NOT NULL,
+            quantity             INTEGER NOT NULL,
+            time_efficiency      INTEGER NOT NULL,
+            material_efficiency  INTEGER NOT NULL,
+            runs                 INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS assets (
+            item_id           INTEGER PRIMARY KEY,
+            character_id      INTEGER NOT NULL,
+            type_id           INTEGER NOT NULL,
+            location_id       INTEGER NOT NULL,
+            root_location_id  INTEGER NOT NULL,
+            location_flag     TEXT NOT NULL,
+            quantity          INTEGER NOT NULL,
+            is_singleton      INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS wallet_journal (
             id            INTEGER PRIMARY KEY,
             character_id  INTEGER NOT NULL,
@@ -195,6 +275,11 @@ pub fn init_db(db_path: PathBuf) -> Result<Connection> {
             is_buy          INTEGER NOT NULL,
             location_id     INTEGER NOT NULL
         );
+
+        CREATE INDEX IF NOT EXISTS idx_assets_pool
+            ON assets(type_id, root_location_id);
+        CREATE INDEX IF NOT EXISTS idx_blueprints_char
+            ON blueprints(character_id);
         ",
     )?;
     Ok(conn)
@@ -318,6 +403,8 @@ pub fn delete_character(conn: &Connection, character_id: i64) -> Result<()> {
     conn.execute("DELETE FROM characters WHERE character_id = ?1", params![character_id])?;
     conn.execute("DELETE FROM character_stats WHERE character_id = ?1", params![character_id])?;
     conn.execute("DELETE FROM industry_jobs WHERE character_id = ?1", params![character_id])?;
+    conn.execute("DELETE FROM blueprints WHERE character_id = ?1", params![character_id])?;
+    conn.execute("DELETE FROM assets WHERE character_id = ?1", params![character_id])?;
     conn.execute("DELETE FROM wallet_journal WHERE character_id = ?1", params![character_id])?;
     conn.execute("DELETE FROM wallet_transactions WHERE character_id = ?1", params![character_id])?;
     Ok(())
@@ -350,83 +437,164 @@ pub fn upsert_character_stats(
 }
 
 pub fn replace_character_jobs(
-    conn: &Connection,
+    conn: &mut Connection,
     character_id: i64,
     jobs: &[NewJobRow],
 ) -> Result<()> {
-    conn.execute(
+    let tx = conn.transaction()?;
+    tx.execute(
         "DELETE FROM industry_jobs WHERE character_id = ?1",
         params![character_id],
     )?;
-    let mut stmt = conn.prepare(
-        "
-        INSERT INTO industry_jobs (
-            job_id, character_id, activity_id, blueprint_type_id, product_type_id,
-            runs, status, start_date, end_date, facility_id, cost
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-        ",
-    )?;
-    for job in jobs {
-        stmt.execute(params![
-            job.job_id,
-            job.character_id,
-            job.activity_id,
-            job.blueprint_type_id,
-            job.product_type_id,
-            job.runs,
-            job.status,
-            job.start_date,
-            job.end_date,
-            job.facility_id,
-            job.cost
-        ])?;
+    {
+        let mut stmt = tx.prepare(
+            "
+            INSERT INTO industry_jobs (
+                job_id, character_id, activity_id, blueprint_type_id, product_type_id,
+                runs, status, start_date, end_date, facility_id, cost
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            ",
+        )?;
+        for job in jobs {
+            stmt.execute(params![
+                job.job_id,
+                job.character_id,
+                job.activity_id,
+                job.blueprint_type_id,
+                job.product_type_id,
+                job.runs,
+                job.status,
+                job.start_date,
+                job.end_date,
+                job.facility_id,
+                job.cost
+            ])?;
+        }
     }
-    Ok(())
+    tx.commit()
 }
 
-pub fn insert_wallet_journal(conn: &Connection, rows: &[NewJournalRow]) -> Result<()> {
-    let mut stmt = conn.prepare(
-        "
-        INSERT OR IGNORE INTO wallet_journal (
-            id, character_id, date, ref_type, amount, balance, description
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-        ",
+pub fn replace_character_blueprints(
+    conn: &mut Connection,
+    character_id: i64,
+    rows: &[NewBlueprintRow],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM blueprints WHERE character_id = ?1",
+        params![character_id],
     )?;
-    for r in rows {
-        stmt.execute(params![
-            r.id,
-            r.character_id,
-            r.date,
-            r.ref_type,
-            r.amount,
-            r.balance,
-            r.description
-        ])?;
+    {
+        let mut stmt = tx.prepare(
+            "
+            INSERT INTO blueprints (
+                item_id, character_id, type_id, location_id, root_location_id,
+                location_flag, quantity, time_efficiency, material_efficiency, runs
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ",
+        )?;
+        for b in rows {
+            stmt.execute(params![
+                b.item_id,
+                b.character_id,
+                b.type_id,
+                b.location_id,
+                b.root_location_id,
+                b.location_flag,
+                b.quantity,
+                b.time_efficiency,
+                b.material_efficiency,
+                b.runs
+            ])?;
+        }
     }
-    Ok(())
+    tx.commit()
 }
 
-pub fn insert_wallet_transactions(conn: &Connection, rows: &[NewTransactionRow]) -> Result<()> {
-    let mut stmt = conn.prepare(
-        "
-        INSERT OR IGNORE INTO wallet_transactions (
-            transaction_id, character_id, date, type_id, quantity, unit_price, is_buy, location_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-        ",
+pub fn replace_character_assets(
+    conn: &mut Connection,
+    character_id: i64,
+    rows: &[NewAssetRow],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM assets WHERE character_id = ?1",
+        params![character_id],
     )?;
-    for r in rows {
-        stmt.execute(params![
-            r.transaction_id,
-            r.character_id,
-            r.date,
-            r.type_id,
-            r.quantity,
-            r.unit_price,
-            if r.is_buy { 1 } else { 0 },
-            r.location_id
-        ])?;
+    {
+        let mut stmt = tx.prepare(
+            "
+            INSERT INTO assets (
+                item_id, character_id, type_id, location_id, root_location_id,
+                location_flag, quantity, is_singleton
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ",
+        )?;
+        for a in rows {
+            stmt.execute(params![
+                a.item_id,
+                a.character_id,
+                a.type_id,
+                a.location_id,
+                a.root_location_id,
+                a.location_flag,
+                a.quantity,
+                if a.is_singleton { 1 } else { 0 }
+            ])?;
+        }
     }
-    Ok(())
+    tx.commit()
+}
+
+pub fn insert_wallet_journal(conn: &mut Connection, rows: &[NewJournalRow]) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "
+            INSERT OR IGNORE INTO wallet_journal (
+                id, character_id, date, ref_type, amount, balance, description
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ",
+        )?;
+        for r in rows {
+            stmt.execute(params![
+                r.id,
+                r.character_id,
+                r.date,
+                r.ref_type,
+                r.amount,
+                r.balance,
+                r.description
+            ])?;
+        }
+    }
+    tx.commit()
+}
+
+pub fn insert_wallet_transactions(conn: &mut Connection, rows: &[NewTransactionRow]) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "
+            INSERT OR IGNORE INTO wallet_transactions (
+                transaction_id, character_id, date, type_id, quantity, unit_price, is_buy, location_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ",
+        )?;
+        for r in rows {
+            stmt.execute(params![
+                r.transaction_id,
+                r.character_id,
+                r.date,
+                r.type_id,
+                r.quantity,
+                r.unit_price,
+                if r.is_buy { 1 } else { 0 },
+                r.location_id
+            ])?;
+        }
+    }
+    tx.commit()
 }
 
 pub fn find_unknown_type_ids(conn: &Connection) -> Result<Vec<i64>> {
@@ -436,6 +604,10 @@ pub fn find_unknown_type_ids(conn: &Connection) -> Result<Vec<i64>> {
             SELECT blueprint_type_id AS tid FROM industry_jobs
             UNION
             SELECT product_type_id AS tid FROM industry_jobs WHERE product_type_id IS NOT NULL
+            UNION
+            SELECT type_id AS tid FROM blueprints
+            UNION
+            SELECT type_id AS tid FROM assets
             UNION
             SELECT type_id AS tid FROM wallet_transactions
         )
@@ -451,14 +623,59 @@ pub fn find_unknown_type_ids(conn: &Connection) -> Result<Vec<i64>> {
     Ok(out)
 }
 
-pub fn upsert_type_names(conn: &Connection, pairs: &[(i64, String)]) -> Result<()> {
-    let mut stmt = conn.prepare(
-        "INSERT OR REPLACE INTO type_names (type_id, name) VALUES (?1, ?2)",
-    )?;
-    for (id, name) in pairs {
-        stmt.execute(params![id, name])?;
+pub fn upsert_type_names(conn: &mut Connection, pairs: &[(i64, String)]) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR REPLACE INTO type_names (type_id, name) VALUES (?1, ?2)",
+        )?;
+        for (id, name) in pairs {
+            stmt.execute(params![id, name])?;
+        }
     }
-    Ok(())
+    tx.commit()
+}
+
+pub fn find_unknown_locations(conn: &Connection) -> Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "
+        SELECT loc_id, MIN(character_id) FROM (
+            SELECT facility_id AS loc_id, character_id FROM industry_jobs
+            UNION ALL
+            SELECT root_location_id AS loc_id, character_id FROM blueprints
+            UNION ALL
+            SELECT root_location_id AS loc_id, character_id FROM assets
+            UNION ALL
+            SELECT location_id AS loc_id, character_id FROM wallet_transactions
+        )
+        WHERE loc_id > 0
+          AND loc_id NOT IN (SELECT location_id FROM location_names)
+        GROUP BY loc_id
+        ",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+pub fn upsert_location_names(
+    conn: &mut Connection,
+    pairs: &[(i64, String)],
+    updated_at: i64,
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR REPLACE INTO location_names (location_id, name, updated_at) VALUES (?1, ?2, ?3)",
+        )?;
+        for (id, name) in pairs {
+            stmt.execute(params![id, name, updated_at])?;
+        }
+    }
+    tx.commit()
 }
 
 fn activity_label(activity_id: i64) -> &'static str {
@@ -552,11 +769,13 @@ pub fn get_dashboard_data(conn: &Connection) -> Result<DashboardData> {
             j.start_date,
             j.end_date,
             j.facility_id,
+            COALESCE(ln.name, 'Location #' || j.facility_id),
             j.cost
         FROM industry_jobs j
         JOIN characters c ON c.character_id = j.character_id
         LEFT JOIN type_names tp ON tp.type_id = j.product_type_id
         LEFT JOIN type_names tb ON tb.type_id = j.blueprint_type_id
+        LEFT JOIN location_names ln ON ln.location_id = j.facility_id
         ORDER BY j.end_date ASC
         ",
     )?;
@@ -574,12 +793,83 @@ pub fn get_dashboard_data(conn: &Connection) -> Result<DashboardData> {
             start_date: row.get(7)?,
             end_date: row.get(8)?,
             facility_id: row.get(9)?,
-            cost: row.get(10)?,
+            facility_name: row.get(10)?,
+            cost: row.get(11)?,
         })
     })?;
     let mut jobs = Vec::new();
     for r in job_rows {
         jobs.push(r?);
+    }
+
+let mut bp_stmt = conn.prepare(
+        "
+        SELECT
+            b.item_id,
+            c.character_name,
+            COALESCE(tn.name, 'Type #' || b.type_id) AS item_name,
+            b.quantity,
+            b.material_efficiency,
+            b.time_efficiency,
+            b.runs,
+            COALESCE(ln.name, 'Location #' || b.root_location_id)
+        FROM blueprints b
+        JOIN characters c ON c.character_id = b.character_id
+        LEFT JOIN type_names tn ON tn.type_id = b.type_id
+        LEFT JOIN location_names ln ON ln.location_id = b.root_location_id
+        ORDER BY item_name ASC, b.material_efficiency DESC
+        ",
+    )?;
+    let bp_rows = bp_stmt.query_map([], |row| {
+        let qty: i64 = row.get(3)?;
+        Ok(BlueprintView {
+            item_id: row.get(0)?,
+            character_name: row.get(1)?,
+            item_name: row.get(2)?,
+            is_bpc: qty == -2,
+            material_efficiency: row.get(4)?,
+            time_efficiency: row.get(5)?,
+            runs: row.get(6)?,
+            stack_qty: if qty > 0 { qty } else { 1 },
+            location_name: row.get(7)?,
+        })
+    })?;
+    let mut blueprints = Vec::new();
+    for r in bp_rows {
+        blueprints.push(r?);
+    }
+
+    let mut asset_stmt = conn.prepare(
+        "
+        SELECT
+            a.type_id,
+            COALESCE(tn.name, 'Type #' || a.type_id) AS item_name,
+            a.root_location_id,
+            COALESCE(ln.name, 'Location #' || a.root_location_id) AS location_name,
+            SUM(a.quantity) AS total_quantity,
+            GROUP_CONCAT(DISTINCT c.character_name) AS owners
+        FROM assets a
+        JOIN characters c ON c.character_id = a.character_id
+        LEFT JOIN type_names tn ON tn.type_id = a.type_id
+        LEFT JOIN location_names ln ON ln.location_id = a.root_location_id
+        GROUP BY a.type_id, a.root_location_id
+        ORDER BY item_name ASC, total_quantity DESC
+        ",
+    )?;
+    let asset_rows = asset_stmt.query_map([], |row| {
+        let raw_owners: Option<String> = row.get(5)?;
+        Ok(AssetPoolView {
+            type_id: row.get(0)?,
+            item_name: row.get(1)?,
+            root_location_id: row.get(2)?,
+            location_name: row.get(3)?,
+            total_quantity: row.get(4)?,
+            owners: raw_owners.unwrap_or_default().replace(',', ", "),
+        })
+    })?;
+    let mut assets = Vec::new();
+    for r in asset_rows {
+        assets.push(r?);
     }
 
     let mut journal_stmt = conn.prepare(
@@ -678,6 +968,8 @@ pub fn get_dashboard_data(conn: &Connection) -> Result<DashboardData> {
         broker_and_tax_30d,
         characters,
         jobs,
+        blueprints,
+        assets,
         journal,
         transactions,
     })

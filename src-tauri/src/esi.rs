@@ -1,14 +1,16 @@
 use crate::auth;
 use crate::db::{
-    self, DashboardData, DbState, NewJobRow, NewJournalRow, NewTransactionRow,
+    self, DashboardData, DbState, NewAssetRow, NewBlueprintRow, NewJobRow, NewJournalRow,
+    NewTransactionRow,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 const ESI_BASE: &str = "https://esi.evetech.net/latest";
 const ESI_COMPAT_DATE: &str = "2026-11-19";
-const USER_AGENT: &str = "BuildMyStuff/0.1.1 (https://github.com/ClemsGorthub/build-my-stuff)";
+const USER_AGENT: &str = "BuildMyStuff/0.2.1 (https://github.com/ClemsGorthub/build-my-stuff)";
 
 // Slot skill type IDs
 const SKILL_MASS_PRODUCTION: i64 = 3387;
@@ -44,6 +46,28 @@ struct EsiJob {
 }
 
 #[derive(Deserialize)]
+struct EsiBlueprint {
+    item_id: i64,
+    type_id: i64,
+    location_id: i64,
+    location_flag: String,
+    quantity: i64,
+    time_efficiency: i64,
+    material_efficiency: i64,
+    runs: i64,
+}
+
+#[derive(Deserialize)]
+struct EsiAsset {
+    item_id: i64,
+    type_id: i64,
+    location_id: i64,
+    location_flag: String,
+    quantity: i64,
+    is_singleton: bool,
+}
+
+#[derive(Deserialize)]
 struct EsiJournalEntry {
     id: i64,
     date: String,
@@ -70,10 +94,16 @@ struct EsiNameEntry {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct EsiStructureInfo {
+    name: String,
+}
+
 #[derive(Serialize)]
 pub struct SyncReport {
     pub synced_characters: usize,
     pub resolved_names: usize,
+    pub resolved_locations: usize,
     pub warnings: Vec<String>,
 }
 
@@ -102,6 +132,76 @@ async fn esi_get<T: for<'de> Deserialize<'de>>(
         .map_err(|e| format!("JSON parse error on {path}: {e}"))
 }
 
+async fn esi_get_paginated<T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    token: &str,
+    base_path: &str,
+) -> Result<Vec<T>, String> {
+    let first_url = format!("{ESI_BASE}{base_path}?page=1");
+    let resp = client
+        .get(&first_url)
+        .header("X-Compatibility-Date", ESI_COMPAT_DATE)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("Network error on {base_path}: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("ESI {status} on {base_path}: {body}"));
+    }
+
+    let total_pages = resp
+        .headers()
+        .get("x-pages")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(1)
+        .min(25);
+
+    let mut all_items = resp
+        .json::<Vec<T>>()
+        .await
+        .map_err(|e| format!("JSON parse error on {base_path} p1: {e}"))?;
+
+    for page in 2..=total_pages {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let page_url = format!("{ESI_BASE}{base_path}?page={page}");
+        let p_resp = client
+            .get(&page_url)
+            .header("X-Compatibility-Date", ESI_COMPAT_DATE)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| format!("Network error on {base_path} p{page}: {e}"))?;
+
+        if !p_resp.status().is_success() {
+            break;
+        }
+
+        if let Ok(mut page_items) = p_resp.json::<Vec<T>>().await {
+            all_items.append(&mut page_items);
+        }
+    }
+
+    Ok(all_items)
+}
+
+fn resolve_root_location(mut loc_id: i64, parent_map: &HashMap<i64, i64>) -> i64 {
+    for _ in 0..10 {
+        if let Some(&parent) = parent_map.get(&loc_id) {
+            if parent == loc_id {
+                break;
+            }
+            loc_id = parent;
+        } else {
+            break;
+        }
+    }
+    loc_id
+}
+
 async fn resolve_missing_type_names(
     client: &reqwest::Client,
     state: &DbState,
@@ -123,7 +223,7 @@ async fn resolve_missing_type_names(
             .json(chunk)
             .send()
             .await
-            .map_err(|e| format!("Name resolution failed: {e}"))?;
+            .map_err(|e| format!("Type name resolution failed: {e}"))?;
 
         if !resp.status().is_success() {
             continue;
@@ -132,12 +232,111 @@ async fn resolve_missing_type_names(
         if let Ok(entries) = resp.json::<Vec<EsiNameEntry>>().await {
             let pairs: Vec<(i64, String)> = entries.into_iter().map(|e| (e.id, e.name)).collect();
             total_resolved += pairs.len();
-            let conn = state.0.lock().map_err(|e| e.to_string())?;
-            db::upsert_type_names(&conn, &pairs).map_err(|e| e.to_string())?;
+            let mut conn = state.0.lock().map_err(|e| e.to_string())?;
+            db::upsert_type_names(&mut conn, &pairs).map_err(|e| e.to_string())?;
         }
     }
 
     Ok(total_resolved)
+}
+
+async fn resolve_missing_locations(
+    client: &reqwest::Client,
+    state: &DbState,
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    let unknown = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        db::find_unknown_locations(&conn).map_err(|e| e.to_string())?
+    };
+
+    if unknown.is_empty() {
+        return Ok(0);
+    }
+
+    let mut resolved_pairs: Vec<(i64, String)> = Vec::new();
+    let mut npc_ids: Vec<i64> = Vec::new();
+    let mut structure_pairs: Vec<(i64, i64)> = Vec::new();
+
+    for (loc_id, char_id) in unknown {
+        if loc_id == 2004 {
+            resolved_pairs.push((loc_id, "Asset Safety".to_string()));
+        } else if (30_000_000..=33_000_000).contains(&loc_id)
+            || (60_000_000..=64_000_000).contains(&loc_id)
+        {
+            npc_ids.push(loc_id);
+        } else if loc_id >= 1_000_000_000_000 {
+            structure_pairs.push((loc_id, char_id));
+        }
+    }
+
+    // 1. Batch-resolve NPC stations and solar systems via public /universe/names/
+    for chunk in npc_ids.chunks(500) {
+        let resp = client
+            .post(format!("{ESI_BASE}/universe/names/"))
+            .header("X-Compatibility-Date", ESI_COMPAT_DATE)
+            .json(chunk)
+            .send()
+            .await;
+
+        if let Ok(r) = resp {
+            if r.status().is_success() {
+                if let Ok(entries) = r.json::<Vec<EsiNameEntry>>().await {
+                    for e in entries {
+                        resolved_pairs.push((e.id, e.name));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Resolve player Upwell structures (capped at 40 new lookups per sync)
+    for (idx, (structure_id, char_id)) in structure_pairs.into_iter().take(40).enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let token = match auth::get_valid_access_token(state, client, char_id).await {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+
+        let url = format!("{ESI_BASE}/universe/structures/{structure_id}/");
+        match client
+            .get(&url)
+            .header("X-Compatibility-Date", ESI_COMPAT_DATE)
+            .bearer_auth(&token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(info) = r.json::<EsiStructureInfo>().await {
+                    resolved_pairs.push((structure_id, info.name));
+                }
+            }
+            Ok(r) if r.status().as_u16() == 403 || r.status().as_u16() == 404 => {
+                resolved_pairs.push((structure_id, format!("Private Structure #{structure_id}")));
+            }
+            Ok(r) => {
+                warnings.push(format!("Structure #{structure_id} returned HTTP {}", r.status()));
+            }
+            Err(e) => {
+                warnings.push(format!("Structure #{structure_id} lookup failed: {e}"));
+            }
+        }
+    }
+
+    let count = resolved_pairs.len();
+    if !resolved_pairs.is_empty() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs() as i64;
+        let mut conn = state.0.lock().map_err(|e| e.to_string())?;
+        db::upsert_location_names(&mut conn, &resolved_pairs, now).map_err(|e| e.to_string())?;
+    }
+
+    Ok(count)
 }
 
 #[tauri::command]
@@ -151,13 +350,14 @@ pub async fn sync_all_characters(state: State<'_, DbState>) -> Result<SyncReport
         return Ok(SyncReport {
             synced_characters: 0,
             resolved_names: 0,
+            resolved_locations: 0,
             warnings: vec!["No linked characters to sync.".to_string()],
         });
     }
 
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(25))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -252,7 +452,78 @@ pub async fn sync_all_characters(state: State<'_, DbState>) -> Result<SyncReport
             }
         };
 
-        // 4. Wallet journal (latest page, persisted incrementally in SQLite)
+        // 4. Paginated assets + container parent map for root station/structure resolution
+        let mut parent_map: HashMap<i64, i64> = HashMap::new();
+        let asset_rows = match esi_get_paginated::<EsiAsset>(
+            &client,
+            &token,
+            &format!("/characters/{}/assets/", ch.character_id),
+        )
+        .await
+        {
+            Ok(raw_assets) => {
+                for a in &raw_assets {
+                    parent_map.insert(a.item_id, a.location_id);
+                }
+                let mapped = raw_assets
+                    .into_iter()
+                    .map(|a| {
+                        let root_loc = resolve_root_location(a.location_id, &parent_map);
+                        NewAssetRow {
+                            item_id: a.item_id,
+                            character_id: ch.character_id,
+                            type_id: a.type_id,
+                            location_id: a.location_id,
+                            root_location_id: root_loc,
+                            location_flag: a.location_flag,
+                            quantity: a.quantity,
+                            is_singleton: a.is_singleton,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                Some(mapped)
+            }
+            Err(e) => {
+                warnings.push(format!("{} assets: {e}", ch.character_name));
+                None
+            }
+        };
+
+        // 5. Paginated personal blueprints (using asset parent_map so BPOs in cans resolve to station/structure)
+        let bp_rows = match esi_get_paginated::<EsiBlueprint>(
+            &client,
+            &token,
+            &format!("/characters/{}/blueprints/", ch.character_id),
+        )
+        .await
+        {
+            Ok(raw_bps) => Some(
+                raw_bps
+                    .into_iter()
+                    .map(|b| {
+                        let root_loc = resolve_root_location(b.location_id, &parent_map);
+                        NewBlueprintRow {
+                            item_id: b.item_id,
+                            character_id: ch.character_id,
+                            type_id: b.type_id,
+                            location_id: b.location_id,
+                            root_location_id: root_loc,
+                            location_flag: b.location_flag,
+                            quantity: b.quantity,
+                            time_efficiency: b.time_efficiency,
+                            material_efficiency: b.material_efficiency,
+                            runs: b.runs,
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Err(e) => {
+                warnings.push(format!("{} blueprints: {e}", ch.character_name));
+                None
+            }
+        };
+
+        // 6. Wallet journal
         let journal_rows = match esi_get::<Vec<EsiJournalEntry>>(
             &client,
             &token,
@@ -278,7 +549,7 @@ pub async fn sync_all_characters(state: State<'_, DbState>) -> Result<SyncReport
             }
         };
 
-        // 5. Wallet transactions (persisted incrementally in SQLite)
+        // 7. Wallet transactions
         let tx_rows = match esi_get::<Vec<EsiTransaction>>(
             &client,
             &token,
@@ -311,7 +582,7 @@ pub async fn sync_all_characters(state: State<'_, DbState>) -> Result<SyncReport
             .as_secs() as i64;
 
         {
-            let conn = state.0.lock().map_err(|e| e.to_string())?;
+            let mut conn = state.0.lock().map_err(|e| e.to_string())?;
             db::upsert_character_stats(
                 &conn,
                 ch.character_id,
@@ -324,14 +595,22 @@ pub async fn sync_all_characters(state: State<'_, DbState>) -> Result<SyncReport
             .map_err(|e| e.to_string())?;
 
             if let Some(jobs) = job_rows {
-                db::replace_character_jobs(&conn, ch.character_id, &jobs)
+                db::replace_character_jobs(&mut conn, ch.character_id, &jobs)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(assets) = asset_rows {
+                db::replace_character_assets(&mut conn, ch.character_id, &assets)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(bps) = bp_rows {
+                db::replace_character_blueprints(&mut conn, ch.character_id, &bps)
                     .map_err(|e| e.to_string())?;
             }
             if !journal_rows.is_empty() {
-                db::insert_wallet_journal(&conn, &journal_rows).map_err(|e| e.to_string())?;
+                db::insert_wallet_journal(&mut conn, &journal_rows).map_err(|e| e.to_string())?;
             }
             if !tx_rows.is_empty() {
-                db::insert_wallet_transactions(&conn, &tx_rows).map_err(|e| e.to_string())?;
+                db::insert_wallet_transactions(&mut conn, &tx_rows).map_err(|e| e.to_string())?;
             }
         }
 
@@ -339,10 +618,13 @@ pub async fn sync_all_characters(state: State<'_, DbState>) -> Result<SyncReport
     }
 
     let resolved_names = resolve_missing_type_names(&client, state.inner()).await?;
+    let resolved_locations =
+        resolve_missing_locations(&client, state.inner(), &mut warnings).await?;
 
     Ok(SyncReport {
         synced_characters,
         resolved_names,
+        resolved_locations,
         warnings,
     })
 }
