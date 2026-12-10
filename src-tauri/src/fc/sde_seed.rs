@@ -1,0 +1,170 @@
+use rusqlite::{params, Connection};
+
+pub struct HullSeed {
+    pub hull_name: &'static str,
+    pub ship_class: &'static str,
+    pub default_role: &'static str,
+    pub sig_radius: f64,
+    pub base_ehp: f64,
+    pub base_dps: f64,
+    pub optimal_m: f64,
+    pub falloff_m: f64,
+    pub tracking: f64,
+}
+
+pub const HULL_SEEDS: &[HullSeed] = &[
+    // --- Logistics Cruisers & Frigates ---
+    HullSeed { hull_name: "Scythe", ship_class: "Cruiser", default_role: "Logi", sig_radius: 120.0, base_ehp: 28000.0, base_dps: 60.0, optimal_m: 36000.0, falloff_m: 18000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Osprey", ship_class: "Cruiser", default_role: "Logi", sig_radius: 135.0, base_ehp: 32000.0, base_dps: 50.0, optimal_m: 42000.0, falloff_m: 20000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Augoror", ship_class: "Cruiser", default_role: "Logi", sig_radius: 130.0, base_ehp: 42000.0, base_dps: 60.0, optimal_m: 38000.0, falloff_m: 15000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Exequror", ship_class: "Cruiser", default_role: "Logi", sig_radius: 115.0, base_ehp: 36000.0, base_dps: 70.0, optimal_m: 32000.0, falloff_m: 12000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Basilisk", ship_class: "Logistics", default_role: "Logi", sig_radius: 110.0, base_ehp: 68000.0, base_dps: 60.0, optimal_m: 60000.0, falloff_m: 25000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Guardian", ship_class: "Logistics", default_role: "Logi", sig_radius: 105.0, base_ehp: 85000.0, base_dps: 50.0, optimal_m: 58000.0, falloff_m: 20000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Scimitar", ship_class: "Logistics", default_role: "Logi", sig_radius: 95.0, base_ehp: 52000.0, base_dps: 60.0, optimal_m: 62000.0, falloff_m: 25000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Oneiros", ship_class: "Logistics", default_role: "Logi", sig_radius: 100.0, base_ehp: 62000.0, base_dps: 70.0, optimal_m: 55000.0, falloff_m: 20000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Zarmazd", ship_class: "Logistics", default_role: "Logi", sig_radius: 112.0, base_ehp: 90000.0, base_dps: 140.0, optimal_m: 50000.0, falloff_m: 15000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Rodiva", ship_class: "Cruiser", default_role: "Logi", sig_radius: 118.0, base_ehp: 45000.0, base_dps: 120.0, optimal_m: 36000.0, falloff_m: 12000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Deacon", ship_class: "Logistics Frigate", default_role: "Logi", sig_radius: 40.0, base_ehp: 16000.0, base_dps: 20.0, optimal_m: 28000.0, falloff_m: 12000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Kirin", ship_class: "Logistics Frigate", default_role: "Logi", sig_radius: 42.0, base_ehp: 14000.0, base_dps: 20.0, optimal_m: 30000.0, falloff_m: 12000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Scalpel", ship_class: "Logistics Frigate", default_role: "Logi", sig_radius: 36.0, base_ehp: 12000.0, base_dps: 20.0, optimal_m: 26000.0, falloff_m: 12000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Thalia", ship_class: "Logistics Frigate", default_role: "Logi", sig_radius: 38.0, base_ehp: 13000.0, base_dps: 20.0, optimal_m: 26000.0, falloff_m: 10000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Burst", ship_class: "Frigate", default_role: "Logi", sig_radius: 40.0, base_ehp: 6500.0, base_dps: 20.0, optimal_m: 20000.0, falloff_m: 10000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Bantam", ship_class: "Frigate", default_role: "Logi", sig_radius: 42.0, base_ehp: 7000.0, base_dps: 20.0, optimal_m: 22000.0, falloff_m: 10000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Inquisitor", ship_class: "Frigate", default_role: "Logi", sig_radius: 38.0, base_ehp: 8000.0, base_dps: 20.0, optimal_m: 20000.0, falloff_m: 10000.0, tracking: 0.0 },
+    HullSeed { hull_name: "Navitas", ship_class: "Frigate", default_role: "Logi", sig_radius: 38.0, base_ehp: 7500.0, base_dps: 20.0, optimal_m: 20000.0, falloff_m: 10000.0, tracking: 0.0 },
+
+    // --- Recons, EWAR & Web/Paint Support ---
+    HullSeed { hull_name: "Huginn", ship_class: "Combat Recon", default_role: "Web/Paint Support", sig_radius: 115.0, base_ehp: 45000.0, base_dps: 220.0, optimal_m: 45000.0, falloff_m: 15000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Rapier", ship_class: "Force Recon", default_role: "Web/Paint Support", sig_radius: 115.0, base_ehp: 38000.0, base_dps: 180.0, optimal_m: 45000.0, falloff_m: 15000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Hyena", ship_class: "Electronic Attack Ship", default_role: "Web/Paint Support", sig_radius: 36.0, base_ehp: 8500.0, base_dps: 70.0, optimal_m: 36000.0, falloff_m: 10000.0, tracking: 0.15 },
+    HullSeed { hull_name: "Vigil", ship_class: "Frigate", default_role: "Web/Paint Support", sig_radius: 37.0, base_ehp: 5500.0, base_dps: 60.0, optimal_m: 30000.0, falloff_m: 10000.0, tracking: 0.18 },
+    HullSeed { hull_name: "Vigil Fleet Issue", ship_class: "Frigate", default_role: "Web/Paint Support", sig_radius: 38.0, base_ehp: 9500.0, base_dps: 120.0, optimal_m: 22000.0, falloff_m: 8000.0, tracking: 0.18 },
+    HullSeed { hull_name: "Bellicose", ship_class: "Cruiser", default_role: "Web/Paint Support", sig_radius: 125.0, base_ehp: 32000.0, base_dps: 340.0, optimal_m: 38000.0, falloff_m: 10000.0, tracking: 0.05 },
+    HullSeed { hull_name: "Keres", ship_class: "Electronic Attack Ship", default_role: "EWAR", sig_radius: 38.0, base_ehp: 7500.0, base_dps: 60.0, optimal_m: 45000.0, falloff_m: 15000.0, tracking: 0.15 },
+    HullSeed { hull_name: "Maulus", ship_class: "Frigate", default_role: "EWAR", sig_radius: 40.0, base_ehp: 5500.0, base_dps: 60.0, optimal_m: 35000.0, falloff_m: 12000.0, tracking: 0.15 },
+    HullSeed { hull_name: "Kitsune", ship_class: "Electronic Attack Ship", default_role: "EWAR", sig_radius: 42.0, base_ehp: 7000.0, base_dps: 40.0, optimal_m: 60000.0, falloff_m: 20000.0, tracking: 0.10 },
+    HullSeed { hull_name: "Griffin", ship_class: "Frigate", default_role: "EWAR", sig_radius: 41.0, base_ehp: 5000.0, base_dps: 40.0, optimal_m: 45000.0, falloff_m: 15000.0, tracking: 0.10 },
+    HullSeed { hull_name: "Sentinel", ship_class: "Electronic Attack Ship", default_role: "EWAR", sig_radius: 39.0, base_ehp: 9500.0, base_dps: 90.0, optimal_m: 26000.0, falloff_m: 10000.0, tracking: 0.15 },
+    HullSeed { hull_name: "Lachesis", ship_class: "Combat Recon", default_role: "EWAR", sig_radius: 125.0, base_ehp: 48000.0, base_dps: 220.0, optimal_m: 50000.0, falloff_m: 18000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Arazu", ship_class: "Force Recon", default_role: "EWAR", sig_radius: 125.0, base_ehp: 42000.0, base_dps: 200.0, optimal_m: 50000.0, falloff_m: 18000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Falcon", ship_class: "Force Recon", default_role: "EWAR", sig_radius: 135.0, base_ehp: 38000.0, base_dps: 150.0, optimal_m: 70000.0, falloff_m: 25000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Rook", ship_class: "Combat Recon", default_role: "EWAR", sig_radius: 135.0, base_ehp: 48000.0, base_dps: 280.0, optimal_m: 65000.0, falloff_m: 20000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Curse", ship_class: "Combat Recon", default_role: "EWAR", sig_radius: 130.0, base_ehp: 46000.0, base_dps: 250.0, optimal_m: 42000.0, falloff_m: 15000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Pilgrim", ship_class: "Force Recon", default_role: "EWAR", sig_radius: 130.0, base_ehp: 40000.0, base_dps: 220.0, optimal_m: 36000.0, falloff_m: 12000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Blackbird", ship_class: "Cruiser", default_role: "EWAR", sig_radius: 140.0, base_ehp: 24000.0, base_dps: 140.0, optimal_m: 55000.0, falloff_m: 20000.0, tracking: 0.04 },
+    HullSeed { hull_name: "Celestis", ship_class: "Cruiser", default_role: "EWAR", sig_radius: 130.0, base_ehp: 26000.0, base_dps: 160.0, optimal_m: 45000.0, falloff_m: 15000.0, tracking: 0.04 },
+
+    // --- Interdictors, Command Destroyers & FC Flagships ---
+    HullSeed { hull_name: "Sabre", ship_class: "Interdictor", default_role: "Tackle", sig_radius: 58.0, base_ehp: 15000.0, base_dps: 280.0, optimal_m: 2500.0, falloff_m: 11000.0, tracking: 0.25 },
+    HullSeed { hull_name: "Flycatcher", ship_class: "Interdictor", default_role: "Tackle", sig_radius: 65.0, base_ehp: 22000.0, base_dps: 240.0, optimal_m: 14000.0, falloff_m: 0.0, tracking: 0.20 },
+    HullSeed { hull_name: "Eris", ship_class: "Interdictor", default_role: "Tackle", sig_radius: 60.0, base_ehp: 18000.0, base_dps: 340.0, optimal_m: 3000.0, falloff_m: 5500.0, tracking: 0.30 },
+    HullSeed { hull_name: "Heretic", ship_class: "Interdictor", default_role: "Tackle", sig_radius: 62.0, base_ehp: 20000.0, base_dps: 260.0, optimal_m: 10000.0, falloff_m: 5000.0, tracking: 0.22 },
+    HullSeed { hull_name: "Bifrost", ship_class: "Command Destroyer", default_role: "Tackle", sig_radius: 62.0, base_ehp: 28000.0, base_dps: 180.0, optimal_m: 15000.0, falloff_m: 8000.0, tracking: 0.20 },
+    HullSeed { hull_name: "Stork", ship_class: "Command Destroyer", default_role: "Tackle", sig_radius: 68.0, base_ehp: 32000.0, base_dps: 180.0, optimal_m: 22000.0, falloff_m: 0.0, tracking: 0.18 },
+    HullSeed { hull_name: "Pontifex", ship_class: "Command Destroyer", default_role: "Tackle", sig_radius: 64.0, base_ehp: 36000.0, base_dps: 190.0, optimal_m: 16000.0, falloff_m: 6000.0, tracking: 0.18 },
+    HullSeed { hull_name: "Magus", ship_class: "Command Destroyer", default_role: "Tackle", sig_radius: 63.0, base_ehp: 34000.0, base_dps: 210.0, optimal_m: 18000.0, falloff_m: 6000.0, tracking: 0.18 },
+    HullSeed { hull_name: "Draugur", ship_class: "Command Destroyer", default_role: "Tackle", sig_radius: 60.0, base_ehp: 32000.0, base_dps: 320.0, optimal_m: 18000.0, falloff_m: 4000.0, tracking: 0.22 },
+    HullSeed { hull_name: "Monitor", ship_class: "Flag Cruiser", default_role: "FC Anchor", sig_radius: 135.0, base_ehp: 420000.0, base_dps: 0.0, optimal_m: 0.0, falloff_m: 0.0, tracking: 0.0 },
+
+    // --- Common Frigates, Interceptors & Assault Frigates ---
+    HullSeed { hull_name: "Stiletto", ship_class: "Interceptor", default_role: "Tackle", sig_radius: 31.0, base_ehp: 9000.0, base_dps: 120.0, optimal_m: 2000.0, falloff_m: 8000.0, tracking: 0.32 },
+    HullSeed { hull_name: "Malediction", ship_class: "Interceptor", default_role: "Tackle", sig_radius: 34.0, base_ehp: 11000.0, base_dps: 130.0, optimal_m: 12000.0, falloff_m: 0.0, tracking: 0.28 },
+    HullSeed { hull_name: "Ares", ship_class: "Interceptor", default_role: "Tackle", sig_radius: 32.0, base_ehp: 9500.0, base_dps: 110.0, optimal_m: 6000.0, falloff_m: 4000.0, tracking: 0.28 },
+    HullSeed { hull_name: "Crow", ship_class: "Interceptor", default_role: "Tackle", sig_radius: 35.0, base_ehp: 9000.0, base_dps: 120.0, optimal_m: 32000.0, falloff_m: 0.0, tracking: 0.25 },
+    HullSeed { hull_name: "Rifter", ship_class: "Frigate", default_role: "Mainline DPS", sig_radius: 35.0, base_ehp: 8500.0, base_dps: 160.0, optimal_m: 2000.0, falloff_m: 9000.0, tracking: 0.30 },
+    HullSeed { hull_name: "Slasher", ship_class: "Frigate", default_role: "Tackle", sig_radius: 32.0, base_ehp: 5500.0, base_dps: 110.0, optimal_m: 2000.0, falloff_m: 8000.0, tracking: 0.32 },
+    HullSeed { hull_name: "Republic Fleet Firetail", ship_class: "Frigate", default_role: "Mainline DPS", sig_radius: 34.0, base_ehp: 12500.0, base_dps: 200.0, optimal_m: 2500.0, falloff_m: 10000.0, tracking: 0.32 },
+    HullSeed { hull_name: "Dramiel", ship_class: "Frigate", default_role: "Tackle", sig_radius: 35.0, base_ehp: 11500.0, base_dps: 220.0, optimal_m: 2500.0, falloff_m: 10000.0, tracking: 0.35 },
+    HullSeed { hull_name: "Wolf", ship_class: "Assault Frigate", default_role: "Mainline DPS", sig_radius: 34.0, base_ehp: 18000.0, base_dps: 240.0, optimal_m: 2500.0, falloff_m: 12000.0, tracking: 0.28 },
+    HullSeed { hull_name: "Jaguar", ship_class: "Assault Frigate", default_role: "Tackle", sig_radius: 35.0, base_ehp: 22000.0, base_dps: 180.0, optimal_m: 14000.0, falloff_m: 0.0, tracking: 0.25 },
+    HullSeed { hull_name: "Retribution", ship_class: "Assault Frigate", default_role: "Mainline DPS", sig_radius: 38.0, base_ehp: 20000.0, base_dps: 290.0, optimal_m: 24000.0, falloff_m: 6000.0, tracking: 0.18 },
+    HullSeed { hull_name: "Harpy", ship_class: "Assault Frigate", default_role: "Mainline DPS", sig_radius: 39.0, base_ehp: 19000.0, base_dps: 250.0, optimal_m: 26000.0, falloff_m: 8000.0, tracking: 0.16 },
+    HullSeed { hull_name: "Kikimora", ship_class: "Destroyer", default_role: "Mainline DPS", sig_radius: 62.0, base_ehp: 18000.0, base_dps: 520.0, optimal_m: 24000.0, falloff_m: 4000.0, tracking: 0.18 },
+    HullSeed { hull_name: "Thrasher", ship_class: "Destroyer", default_role: "Mainline DPS", sig_radius: 60.0, base_ehp: 11000.0, base_dps: 320.0, optimal_m: 3000.0, falloff_m: 11000.0, tracking: 0.22 },
+    HullSeed { hull_name: "Thrasher Fleet Issue", ship_class: "Destroyer", default_role: "Mainline DPS", sig_radius: 62.0, base_ehp: 20000.0, base_dps: 390.0, optimal_m: 14000.0, falloff_m: 16000.0, tracking: 0.16 },
+    HullSeed { hull_name: "Svipul", ship_class: "Tactical Destroyer", default_role: "Mainline DPS", sig_radius: 56.0, base_ehp: 24000.0, base_dps: 340.0, optimal_m: 3500.0, falloff_m: 12000.0, tracking: 0.24 },
+    HullSeed { hull_name: "Jackdaw", ship_class: "Tactical Destroyer", default_role: "Mainline DPS", sig_radius: 60.0, base_ehp: 26000.0, base_dps: 290.0, optimal_m: 45000.0, falloff_m: 0.0, tracking: 0.18 },
+    HullSeed { hull_name: "Confessor", ship_class: "Tactical Destroyer", default_role: "Mainline DPS", sig_radius: 58.0, base_ehp: 28000.0, base_dps: 360.0, optimal_m: 28000.0, falloff_m: 8000.0, tracking: 0.16 },
+    HullSeed { hull_name: "Hecate", ship_class: "Tactical Destroyer", default_role: "Mainline DPS", sig_radius: 56.0, base_ehp: 22000.0, base_dps: 540.0, optimal_m: 3500.0, falloff_m: 5000.0, tracking: 0.30 },
+    HullSeed { hull_name: "Mekubal", ship_class: "Destroyer", default_role: "Mainline DPS", sig_radius: 60.0, base_ehp: 19000.0, base_dps: 380.0, optimal_m: 3000.0, falloff_m: 12000.0, tracking: 0.26 },
+
+    // --- Mainline Cruisers, Navy Cruisers & HACs ---
+    HullSeed { hull_name: "Caracal", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 135.0, base_ehp: 28000.0, base_dps: 420.0, optimal_m: 45000.0, falloff_m: 0.0, tracking: 0.06 },
+    HullSeed { hull_name: "Osprey Navy Issue", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 130.0, base_ehp: 42000.0, base_dps: 540.0, optimal_m: 42000.0, falloff_m: 0.0, tracking: 0.06 },
+    HullSeed { hull_name: "Scythe Fleet Issue", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 118.0, base_ehp: 42000.0, base_dps: 520.0, optimal_m: 5000.0, falloff_m: 22000.0, tracking: 0.08 },
+    HullSeed { hull_name: "Stabber", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 115.0, base_ehp: 26000.0, base_dps: 430.0, optimal_m: 4000.0, falloff_m: 20000.0, tracking: 0.085 },
+    HullSeed { hull_name: "Stabber Fleet Issue", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 120.0, base_ehp: 48000.0, base_dps: 540.0, optimal_m: 5000.0, falloff_m: 22000.0, tracking: 0.08 },
+    HullSeed { hull_name: "Rupture", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 125.0, base_ehp: 36000.0, base_dps: 410.0, optimal_m: 4500.0, falloff_m: 18000.0, tracking: 0.08 },
+    HullSeed { hull_name: "Cynabal", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 120.0, base_ehp: 42000.0, base_dps: 610.0, optimal_m: 6000.0, falloff_m: 26000.0, tracking: 0.09 },
+    HullSeed { hull_name: "Vexor", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 135.0, base_ehp: 38000.0, base_dps: 480.0, optimal_m: 35000.0, falloff_m: 10000.0, tracking: 0.07 },
+    HullSeed { hull_name: "Exequror Navy Issue", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 120.0, base_ehp: 52000.0, base_dps: 680.0, optimal_m: 18000.0, falloff_m: 12000.0, tracking: 0.06 },
+    HullSeed { hull_name: "Omen Navy Issue", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 125.0, base_ehp: 40000.0, base_dps: 560.0, optimal_m: 32000.0, falloff_m: 10000.0, tracking: 0.065 },
+    HullSeed { hull_name: "Orthrus", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 130.0, base_ehp: 36000.0, base_dps: 580.0, optimal_m: 48000.0, falloff_m: 0.0, tracking: 0.06 },
+    HullSeed { hull_name: "Vedmak", ship_class: "Cruiser", default_role: "Mainline DPS", sig_radius: 125.0, base_ehp: 54000.0, base_dps: 720.0, optimal_m: 26000.0, falloff_m: 6000.0, tracking: 0.075 },
+    HullSeed { hull_name: "Muninn", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 118.0, base_ehp: 68000.0, base_dps: 580.0, optimal_m: 45000.0, falloff_m: 0.0, tracking: 0.05 },
+    HullSeed { hull_name: "Cerberus", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 125.0, base_ehp: 65000.0, base_dps: 620.0, optimal_m: 72000.0, falloff_m: 0.0, tracking: 0.05 },
+    HullSeed { hull_name: "Eagle", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 128.0, base_ehp: 72000.0, base_dps: 510.0, optimal_m: 65000.0, falloff_m: 25000.0, tracking: 0.032 },
+    HullSeed { hull_name: "Zealot", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 125.0, base_ehp: 78000.0, base_dps: 610.0, optimal_m: 42000.0, falloff_m: 14000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Vagabond", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 112.0, base_ehp: 58000.0, base_dps: 620.0, optimal_m: 6000.0, falloff_m: 26000.0, tracking: 0.085 },
+    HullSeed { hull_name: "Sacrilege", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 128.0, base_ehp: 95000.0, base_dps: 650.0, optimal_m: 22000.0, falloff_m: 0.0, tracking: 0.06 },
+    HullSeed { hull_name: "Ikitursa", ship_class: "Heavy Assault Cruiser", default_role: "Mainline DPS", sig_radius: 122.0, base_ehp: 90000.0, base_dps: 880.0, optimal_m: 30000.0, falloff_m: 8000.0, tracking: 0.07 },
+    HullSeed { hull_name: "Loki", ship_class: "Strategic Cruiser", default_role: "Mainline DPS", sig_radius: 135.0, base_ehp: 95000.0, base_dps: 650.0, optimal_m: 38000.0, falloff_m: 22000.0, tracking: 0.05 },
+    HullSeed { hull_name: "Tengu", ship_class: "Strategic Cruiser", default_role: "Mainline DPS", sig_radius: 140.0, base_ehp: 92000.0, base_dps: 640.0, optimal_m: 58000.0, falloff_m: 15000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Legion", ship_class: "Strategic Cruiser", default_role: "Mainline DPS", sig_radius: 142.0, base_ehp: 110000.0, base_dps: 660.0, optimal_m: 32000.0, falloff_m: 10000.0, tracking: 0.05 },
+    HullSeed { hull_name: "Proteus", ship_class: "Strategic Cruiser", default_role: "Mainline DPS", sig_radius: 138.0, base_ehp: 115000.0, base_dps: 720.0, optimal_m: 16000.0, falloff_m: 10000.0, tracking: 0.06 },
+
+    // --- Battlecruisers & Command Ships ---
+    HullSeed { hull_name: "Hurricane", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 255.0, base_ehp: 72000.0, base_dps: 620.0, optimal_m: 24000.0, falloff_m: 28000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Hurricane Fleet Issue", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 260.0, base_ehp: 95000.0, base_dps: 720.0, optimal_m: 28000.0, falloff_m: 32000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Cyclone Fleet Issue", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 265.0, base_ehp: 98000.0, base_dps: 760.0, optimal_m: 32000.0, falloff_m: 0.0, tracking: 0.05 },
+    HullSeed { hull_name: "Ferox", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 285.0, base_ehp: 85000.0, base_dps: 580.0, optimal_m: 48000.0, falloff_m: 20000.0, tracking: 0.032 },
+    HullSeed { hull_name: "Ferox Navy Issue", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 280.0, base_ehp: 112000.0, base_dps: 680.0, optimal_m: 52000.0, falloff_m: 22000.0, tracking: 0.034 },
+    HullSeed { hull_name: "Drake Navy Issue", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 290.0, base_ehp: 115000.0, base_dps: 700.0, optimal_m: 42000.0, falloff_m: 0.0, tracking: 0.04 },
+    HullSeed { hull_name: "Harbinger Navy Issue", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 270.0, base_ehp: 110000.0, base_dps: 740.0, optimal_m: 38000.0, falloff_m: 12000.0, tracking: 0.042 },
+    HullSeed { hull_name: "Brutix Navy Issue", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 268.0, base_ehp: 118000.0, base_dps: 880.0, optimal_m: 12000.0, falloff_m: 10000.0, tracking: 0.06 },
+    HullSeed { hull_name: "Drekavac", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 245.0, base_ehp: 115000.0, base_dps: 850.0, optimal_m: 34000.0, falloff_m: 8000.0, tracking: 0.055 },
+    HullSeed { hull_name: "Khizriel", ship_class: "Battlecruiser", default_role: "Mainline DPS", sig_radius: 240.0, base_ehp: 98000.0, base_dps: 840.0, optimal_m: 14000.0, falloff_m: 38000.0, tracking: 0.065 },
+    HullSeed { hull_name: "Sleipnir", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 250.0, base_ehp: 145000.0, base_dps: 780.0, optimal_m: 10000.0, falloff_m: 26000.0, tracking: 0.06 },
+    HullSeed { hull_name: "Claymore", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 255.0, base_ehp: 165000.0, base_dps: 540.0, optimal_m: 35000.0, falloff_m: 0.0, tracking: 0.05 },
+    HullSeed { hull_name: "Nighthawk", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 270.0, base_ehp: 175000.0, base_dps: 820.0, optimal_m: 40000.0, falloff_m: 0.0, tracking: 0.05 },
+    HullSeed { hull_name: "Vulture", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 275.0, base_ehp: 185000.0, base_dps: 580.0, optimal_m: 58000.0, falloff_m: 22000.0, tracking: 0.032 },
+    HullSeed { hull_name: "Damnation", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 265.0, base_ehp: 210000.0, base_dps: 520.0, optimal_m: 30000.0, falloff_m: 0.0, tracking: 0.05 },
+    HullSeed { hull_name: "Absolution", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 260.0, base_ehp: 180000.0, base_dps: 780.0, optimal_m: 36000.0, falloff_m: 12000.0, tracking: 0.045 },
+    HullSeed { hull_name: "Eos", ship_class: "Command Ship", default_role: "Command / Links", sig_radius: 265.0, base_ehp: 175000.0, base_dps: 750.0, optimal_m: 45000.0, falloff_m: 15000.0, tracking: 0.05 },
+
+    // --- Battleships ---
+    HullSeed { hull_name: "Tempest Fleet Issue", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 365.0, base_ehp: 165000.0, base_dps: 920.0, optimal_m: 48000.0, falloff_m: 42000.0, tracking: 0.018 },
+    HullSeed { hull_name: "Machariel", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 390.0, base_ehp: 175000.0, base_dps: 1050.0, optimal_m: 22000.0, falloff_m: 52000.0, tracking: 0.025 },
+    HullSeed { hull_name: "Nightmare", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 400.0, base_ehp: 195000.0, base_dps: 1080.0, optimal_m: 48000.0, falloff_m: 18000.0, tracking: 0.024 },
+    HullSeed { hull_name: "Barghest", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 420.0, base_ehp: 165000.0, base_dps: 980.0, optimal_m: 65000.0, falloff_m: 0.0, tracking: 0.02 },
+    HullSeed { hull_name: "Leshak", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 380.0, base_ehp: 210000.0, base_dps: 1450.0, optimal_m: 48000.0, falloff_m: 10000.0, tracking: 0.028 },
+    HullSeed { hull_name: "Raven Navy Issue", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 440.0, base_ehp: 175000.0, base_dps: 1020.0, optimal_m: 85000.0, falloff_m: 0.0, tracking: 0.02 },
+    HullSeed { hull_name: "Megathron Navy Issue", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 400.0, base_ehp: 205000.0, base_dps: 1150.0, optimal_m: 25000.0, falloff_m: 18000.0, tracking: 0.026 },
+    HullSeed { hull_name: "Rokh", ship_class: "Battleship", default_role: "Mainline DPS", sig_radius: 460.0, base_ehp: 185000.0, base_dps: 820.0, optimal_m: 110000.0, falloff_m: 38000.0, tracking: 0.012 },
+    HullSeed { hull_name: "Vargur", ship_class: "Marauder", default_role: "Mainline DPS", sig_radius: 380.0, base_ehp: 240000.0, base_dps: 1850.0, optimal_m: 18000.0, falloff_m: 48000.0, tracking: 0.032 },
+    HullSeed { hull_name: "Paladin", ship_class: "Marauder", default_role: "Mainline DPS", sig_radius: 410.0, base_ehp: 260000.0, base_dps: 1950.0, optimal_m: 62000.0, falloff_m: 22000.0, tracking: 0.025 },
+    HullSeed { hull_name: "Golem", ship_class: "Marauder", default_role: "Mainline DPS", sig_radius: 440.0, base_ehp: 230000.0, base_dps: 1850.0, optimal_m: 78000.0, falloff_m: 0.0, tracking: 0.025 },
+    HullSeed { hull_name: "Kronos", ship_class: "Marauder", default_role: "Mainline DPS", sig_radius: 400.0, base_ehp: 250000.0, base_dps: 2200.0, optimal_m: 28000.0, falloff_m: 22000.0, tracking: 0.035 },
+];
+
+pub fn seed_sde_hulls(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "INSERT OR IGNORE INTO sde_hulls
+         (hull_name, ship_class, default_role, sig_radius, base_ehp, base_dps, optimal_m, falloff_m, tracking)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    for h in HULL_SEEDS {
+        stmt.execute(params![
+            h.hull_name,
+            h.ship_class,
+            h.default_role,
+            h.sig_radius,
+            h.base_ehp,
+            h.base_dps,
+            h.optimal_m,
+            h.falloff_m,
+            h.tracking
+        ])?;
+    }
+    Ok(())
+}

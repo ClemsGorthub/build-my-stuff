@@ -1,0 +1,1122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EVE FC Scouting, Deep Recon, Hubs ETA, Sheets &amp; Nexum</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        font-family: "Segoe UI", system-ui, sans-serif;
+      }
+      html, body {
+        height: 100%;
+        background: #0b0f16;
+        color: #e6edf3;
+        overflow: hidden;
+      }
+      .app {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        padding: 8px 10px;
+        gap: 7px;
+      }
+
+      /* Top Tactical Bar */
+      .topbar {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 7px 10px;
+        background: #121822;
+        border: 1px solid rgba(88, 166, 255, 0.35);
+        border-radius: 6px;
+        font-size: 11.5px;
+      }
+      .top-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 7px;
+      }
+      .badge-sys {
+        background: rgba(227, 179, 65, 0.16);
+        border: 1px solid rgba(227, 179, 65, 0.5);
+        color: #f0c674;
+        padding: 2px 7px;
+        border-radius: 4px;
+        font-weight: 700;
+        font-size: 10.5px;
+        white-space: nowrap;
+      }
+      .badge-utc {
+        background: rgba(88, 166, 255, 0.15);
+        border: 1px solid rgba(88, 166, 255, 0.4);
+        color: #79c0ff;
+        padding: 2px 7px;
+        border-radius: 4px;
+        font-weight: 700;
+        font-size: 10.5px;
+        font-family: Consolas, monospace;
+        white-space: nowrap;
+      }
+      .badge-shortcut {
+        background: rgba(139, 148, 158, 0.16);
+        border: 1px solid rgba(139, 148, 158, 0.35);
+        color: #8b949e;
+        padding: 2px 7px;
+        border-radius: 4px;
+        font-weight: 700;
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .badge-shortcut.live {
+        background: rgba(35, 134, 54, 0.25);
+        border-color: rgba(63, 185, 80, 0.6);
+        color: #3fb950;
+      }
+
+      .field-inline {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        color: #8b949e;
+      }
+      input[type="text"], input[type="password"], input[type="number"], select {
+        background: #0d1117;
+        color: #e6edf3;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        padding: 3px 6px;
+        font-size: 11px;
+      }
+      .btn {
+        background: #238636;
+        border: 1px solid rgba(255,255,255,0.18);
+        color: #ffffff;
+        padding: 3px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 10.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .btn:hover { filter: brightness(1.12); }
+      .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+      .btn.secondary { background: #21262d; color: #c9d1d9; }
+      .btn.blue { background: #1f6feb; color: #fff; }
+      .btn.purple { background: #6e40c9; color: #fff; border-color: #a371f7; }
+      .btn.green-outline { background: rgba(35, 134, 54, 0.25); border-color: #3fb950; color: #7ee787; }
+      .btn.danger { background: #b62324; color: #fff; }
+      .btn.tiny { padding: 2px 6px; font-size: 9.5px; }
+
+      /* Collapsible Integrations Drawer (Sheets + Nexum + EVE Metro) */
+      .integrations-drawer {
+        display: none;
+        padding: 8px 10px;
+        background: #0f1621;
+        border: 1px solid rgba(163, 113, 247, 0.5);
+        border-radius: 6px;
+        font-size: 10.5px;
+      }
+      .integrations-drawer.open { display: block; }
+      .integ-grid {
+        display: grid;
+        grid-template-columns: 1.05fr 1.15fr 0.95fr;
+        gap: 10px;
+      }
+      .integ-box {
+        background: #0d1117;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 5px;
+        padding: 7px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .integ-title {
+        font-weight: 700;
+        font-size: 11px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .integ-status {
+        margin-top: 6px;
+        font-size: 10px;
+        color: #79c0ff;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+      .integ-status.err { color: #ff7b72; }
+
+      /* Main 2-Column Workspace */
+      .workspace {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1.18fr 1.08fr;
+        gap: 8px;
+        min-height: 0;
+      }
+      .right-col {
+        display: grid;
+        grid-template-rows: 1.28fr 0.85fr;
+        gap: 8px;
+        min-height: 0;
+      }
+      .panel {
+        background: #121822;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 6px;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 10px;
+        background: #161d29;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 11.5px;
+        font-weight: 700;
+      }
+      .panel-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 7px 10px;
+        min-height: 0;
+      }
+
+      /* Left Sub-Tabs */
+      .sub-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+      .sub-tab {
+        background: #21262d;
+        border: 1px solid rgba(255,255,255,0.16);
+        color: #c9d1d9;
+        padding: 2px 7px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 10.5px;
+        font-weight: 600;
+      }
+      .sub-tab.active { background: #1f6feb; border-color: #58a6ff; color: #fff; }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 10.5px;
+      }
+      th {
+        text-align: left;
+        padding: 4px 5px;
+        color: #8b949e;
+        border-bottom: 1px solid rgba(255,255,255,0.12);
+        font-size: 9.5px;
+        text-transform: uppercase;
+        position: sticky;
+        top: 0;
+        background: #121822;
+      }
+      td {
+        padding: 4px 5px;
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+        vertical-align: middle;
+      }
+      tr.clickable:hover { background: rgba(88, 166, 255, 0.12); cursor: pointer; }
+      tr.selected-row { background: rgba(31, 111, 235, 0.24); }
+      tr.wh-hop-row { background: rgba(110, 64, 201, 0.18); }
+
+      /* Route Controls & Shortcut Banner */
+      .route-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 6px;
+        padding: 5px 7px;
+        background: #0d1117;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 4px;
+        font-size: 10.5px;
+      }
+      .shortcut-banner {
+        display: none;
+        margin-bottom: 6px;
+        padding: 6px 8px;
+        background: rgba(35, 134, 54, 0.2);
+        border: 1px solid rgba(63, 185, 80, 0.65);
+        border-radius: 4px;
+        color: #7ee787;
+        font-size: 10.5px;
+        font-weight: 600;
+      }
+      .shortcut-banner.visible { display: block; }
+
+      /* Badges & Pills */
+      .pill {
+        display: inline-block;
+        padding: 1px 5px;
+        border-radius: 3px;
+        font-size: 9px;
+        font-weight: 700;
+      }
+      .pill-hot { background: rgba(255, 77, 79, 0.28); color: #ff7b72; border: 1px solid rgba(255, 77, 79, 0.5); }
+      .pill-warm { background: rgba(210, 153, 34, 0.28); color: #f0c674; border: 1px solid rgba(210, 153, 34, 0.5); }
+      .pill-cool { background: rgba(88, 166, 255, 0.2); color: #79c0ff; }
+      .pill-cold { background: rgba(139, 148, 158, 0.18); color: #8b949e; }
+      .pill-blue { background: rgba(31, 111, 235, 0.35); color: #79c0ff; border: 1px solid rgba(88, 166, 255, 0.45); }
+      .pill-hostile { background: rgba(218, 54, 51, 0.26); color: #ffb3b3; }
+      .pill-ok { background: rgba(35, 134, 54, 0.32); color: #3fb950; border: 1px solid rgba(63, 185, 80, 0.45); }
+      .pill-purple { background: rgba(137, 87, 229, 0.28); color: #d2a8ff; border: 1px solid rgba(163, 113, 247, 0.5); }
+
+      .ess-key-banner {
+        display: none;
+        margin-bottom: 6px;
+        padding: 5px 8px;
+        background: rgba(210, 153, 34, 0.14);
+        border: 1px solid rgba(210, 153, 34, 0.45);
+        border-radius: 4px;
+        font-size: 10.5px;
+        color: #f0c674;
+      }
+      .ess-key-banner.visible { display: block; }
+
+      /* Region & Sov Alliances 7d Ship Meta Card */
+      .ship-meta-box {
+        display: none;
+        margin-bottom: 6px;
+        padding: 6px 8px;
+        background: #0d1117;
+        border: 1px solid rgba(88, 166, 255, 0.28);
+        border-radius: 5px;
+        font-size: 10px;
+      }
+      .ship-meta-box.visible { display: block; }
+      .ship-meta-hdr {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 4px;
+        font-weight: 700;
+        color: #79c0ff;
+      }
+      .ship-meta-list {
+        max-height: 122px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .ship-meta-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 3px 5px;
+        background: rgba(255, 255, 255, 0.025);
+        border-radius: 4px;
+        border: 1px solid rgba(255, 255, 255, 0.05);
+      }
+      .ship-meta-left {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      .ship-chip {
+        background: rgba(88, 166, 255, 0.14);
+        border: 1px solid rgba(88, 166, 255, 0.28);
+        color: #c9d1d9;
+        padding: 0px 4px;
+        border-radius: 3px;
+        font-size: 9px;
+        white-space: nowrap;
+      }
+      .ship-chip.overlap {
+        background: rgba(210, 153, 34, 0.22);
+        border-color: rgba(240, 198, 116, 0.55);
+        color: #f0c674;
+        font-weight: 600;
+      }
+
+      /* Recon Card & 168-Cell 7x24 Heatmap */
+      .alliance-search-bar {
+        display: none;
+        padding: 6px 10px;
+        background: #0d1117;
+        border-bottom: 1px solid rgba(88, 166, 255, 0.3);
+        gap: 6px;
+        align-items: center;
+      }
+      .alliance-search-bar.open { display: flex; }
+
+      .recon-summary {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 5px;
+        margin-top: 6px;
+      }
+      .stat-box {
+        background: #0d1117;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 4px;
+        padding: 4px 5px;
+        text-align: center;
+      }
+      .stat-val { font-size: 12px; font-weight: 700; color: #e6edf3; }
+      .stat-lbl { font-size: 8.5px; color: #8b949e; margin-top: 1px; }
+
+      .windows-strip {
+        margin-top: 6px;
+        padding: 5px 7px;
+        background: #0d1117;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 4px;
+        font-size: 10px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px 10px;
+      }
+
+      /* 7x24 Matrix Grid */
+      .matrix-wrap {
+        margin-top: 6px;
+        padding: 6px 7px;
+        background: #0d1117;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 4px;
+      }
+      .matrix-grid {
+        display: grid;
+        grid-template-columns: 28px repeat(24, 1fr);
+        gap: 2px;
+        margin-top: 4px;
+        align-items: center;
+      }
+      .mx-hdr {
+        font-size: 8px;
+        color: #6e7681;
+        text-align: center;
+        font-family: Consolas, monospace;
+      }
+      .mx-hdr.dt { color: #f0c674; font-weight: 700; }
+      .mx-hdr.now-col { color: #3fb950; font-weight: 700; }
+      .mx-day {
+        font-size: 8.5px;
+        color: #8b949e;
+        font-weight: 600;
+      }
+      .mx-day.now-day { color: #3fb950; font-weight: 700; }
+      .mx-cell {
+        height: 13px;
+        border-radius: 2px;
+        background: #161b22;
+        border: 1px solid rgba(255,255,255,0.04);
+      }
+      .mx-cell.lvl-1 { background: #163a5f; }
+      .mx-cell.lvl-2 { background: #1f6feb; }
+      .mx-cell.lvl-3 { background: #d29922; }
+      .mx-cell.lvl-4 { background: #da3633; }
+      .mx-cell.dt-cell { border-color: rgba(240, 198, 116, 0.35); }
+      .mx-cell.now-cell {
+        border: 1.5px solid #3fb950 !important;
+        box-shadow: 0 0 5px rgba(63, 185, 80, 0.9);
+      }
+
+      /* On-Demand Deep Audit Card */
+      .audit-card {
+        display: none;
+        margin-top: 8px;
+        padding: 8px 9px;
+        background: rgba(110, 64, 201, 0.12);
+        border: 1px solid rgba(163, 113, 247, 0.55);
+        border-radius: 5px;
+        font-size: 10.5px;
+      }
+      .audit-card.visible { display: block; }
+      .audit-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 5px;
+        margin-top: 6px;
+      }
+      .audit-cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .audit-box {
+        background: rgba(13, 17, 23, 0.85);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 4px;
+        padding: 5px 6px;
+        font-size: 10px;
+      }
+      .audit-list { margin-left: 14px; margin-top: 3px; color: #c9d1d9; }
+      .sheet-status-bar {
+        margin-top: 5px;
+        font-size: 10px;
+        color: #7ee787;
+      }
+      .sheet-status-bar.err { color: #ff7b72; }
+
+      .compare-card {
+        margin-top: 7px;
+        padding: 6px 8px;
+        background: rgba(31, 111, 235, 0.1);
+        border: 1px solid rgba(88, 166, 255, 0.35);
+        border-radius: 4px;
+        font-size: 10.5px;
+        display: none;
+      }
+      .compare-card.visible { display: block; }
+
+      /* Scout Observation Form */
+      .obs-form {
+        display: grid;
+        grid-template-columns: 1.1fr 0.8fr 0.8fr 1.6fr auto;
+        gap: 5px;
+        margin-bottom: 8px;
+        padding: 7px;
+        background: #0d1117;
+        border: 1px solid rgba(88, 166, 255, 0.25);
+        border-radius: 4px;
+      }
+
+      /* Right Bottom: Fleet & Alliance Intel Feed */
+      .intel-config-drawer {
+        display: none;
+        padding: 7px 8px;
+        background: #0d1117;
+        border-bottom: 1px solid rgba(88, 166, 255, 0.3);
+        font-size: 10.5px;
+      }
+      .intel-config-drawer.open { display: block; }
+      .chan-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 4px;
+        max-height: 62px;
+        overflow-y: auto;
+      }
+      .chan-chip {
+        background: #21262d;
+        border: 1px solid rgba(255,255,255,0.2);
+        color: #c9d1d9;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        cursor: pointer;
+      }
+      .chan-chip.active {
+        background: rgba(35, 134, 54, 0.45);
+        border-color: #3fb950;
+        color: #ffffff;
+        font-weight: 600;
+      }
+
+      .feed-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .feed-card {
+        padding: 5px 7px;
+        border-radius: 4px;
+        background: #0d1117;
+        border-left: 3px solid #58a6ff;
+        font-size: 10.5px;
+      }
+      .feed-card.home-threat {
+        background: rgba(218, 54, 51, 0.16);
+        border-left-color: #ff4d4f;
+      }
+      .feed-card.sev-3 { border-left-color: #ff4d4f; }
+      .feed-card.sev-2 { border-left-color: #faad14; }
+      .feed-card.sev-1 { border-left-color: #3fb950; }
+      .feed-card.junk { opacity: 0.48; border-left-color: #6e7681; }
+      .feed-card.stale { opacity: 0.56; }
+      .feed-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 2px;
+      }
+      .feed-msg { color: #e6edf3; word-break: break-word; }
+      .feed-meta { font-size: 9px; color: #8b949e; margin-top: 2px; }
+      .status-line { font-size: 10.5px; color: #79c0ff; margin-bottom: 6px; }
+
+      .hub-form {
+        display: grid;
+        grid-template-columns: 1fr 1.1fr 1.05fr 0.85fr;
+        gap: 5px;
+        margin-bottom: 6px;
+        padding: 7px;
+        background: #0d1117;
+        border: 1px solid rgba(126, 231, 135, 0.3);
+        border-radius: 4px;
+      }
+      .hub-form-row2 {
+        grid-column: 1 / -1;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .resp-hubs-box {
+        margin-top: 6px;
+        padding: 6px 8px;
+        background: rgba(182, 35, 36, 0.1);
+        border: 1px solid rgba(255, 123, 114, 0.35);
+        border-radius: 4px;
+        font-size: 10px;
+      }
+      .resp-hub-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 6px;
+        padding: 3px 0;
+        border-top: 1px solid rgba(255,255,255,0.06);
+      }
+      .resp-hub-row:first-of-type { border-top: none; }
+      .live-override-bar {
+        margin-bottom: 4px;
+        padding: 3px 6px;
+        background: rgba(255, 77, 79, 0.25);
+        border: 1px solid #ff4d4f;
+        border-radius: 3px;
+        color: #ffd8d8;
+        font-weight: 700;
+        font-size: 10px;
+      }
+      .muted { color: #8b949e; font-size: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <!-- Top Tactical Control Bar -->
+      <div class="topbar">
+        <div class="top-row">
+          <span id="cur-sys-badge" class="badge-sys">SYS: Unknown</span>
+          <span id="utc-clock" class="badge-utc">UTC --:--</span>
+
+          <div class="field-inline">
+            <span>Mode:</span>
+            <select id="scout-mode">
+              <option value="ess">ESS Viability (Hostile Null)</option>
+              <option value="pvp">PvP Content / Traffic</option>
+              <option value="home_safety">Home Safety Hunt (Blue Sov)</option>
+            </select>
+          </div>
+
+          <div class="field-inline">
+            <span>ESS Key:</span>
+            <select id="ess-key-filter" title="Filter regions by verified ESS Reserve Bank Security Key Quadrant">
+              <option value="ALL">All Regions</option>
+              <option value="NW">ESS-NW-15 / 45</option>
+              <option value="NE">ESS-NE-15 / 45</option>
+              <option value="SE">ESS-SE-15 / 45</option>
+              <option value="SW">ESS-SW-15 / 45</option>
+            </select>
+          </div>
+
+          <div class="field-inline">
+            <span>Region:</span>
+            <select id="region-select" style="min-width:130px;"></select>
+            <button id="btn-my-region" class="btn secondary tiny" title="Jump to current/home system's region">My Region</button>
+          </div>
+
+          <div class="field-inline">
+            <span>Max Jumps:</span>
+            <input id="max-jumps" type="number" min="0" max="60" value="0" style="width:46px;" title="0 = Any distance" />
+          </div>
+
+          <button id="btn-scan-region" class="btn blue">Scan Region</button>
+
+          <div style="margin-left:auto;display:flex;gap:5px;align-items:center;">
+            <span id="shortcut-pill" class="badge-shortcut" title="Active wormhole shortcut edges (Nexum + EVE-Scout + EVE Metro)">⚡ 0 Chains</span>
+            <button id="btn-sync-chains-top" class="btn secondary tiny" title="Sync Nexum + EVE-Scout + EVE Metro shortcuts">Sync Chains</button>
+            <button id="btn-toggle-integ" class="btn purple tiny" title="Configure Google Sheets Deep Audit, Nexum API &amp; EVE Metro">Integrations</button>
+          </div>
+        </div>
+
+        <div class="top-row">
+          <div class="field-inline">
+            <span>Your Bridge Staging:</span>
+            <input id="staging-sys-input" type="text" placeholder="Optional staging (e.g. 1DQ1-A)" style="width:155px;" />
+            <select id="jump-range-select" title="Jump Drive Calibration V range">
+              <option value="0">Jump Range: Off</option>
+              <option value="8" selected>BLOPS (8 LY)</option>
+              <option value="7">Dread/Carrier/FAX (7 LY)</option>
+              <option value="6">Super/Titan (6 LY)</option>
+              <option value="10">JF / Rorq (10 LY)</option>
+            </select>
+          </div>
+
+          <div class="field-inline" style="margin-left:auto;">
+            <input id="target-sys-input" type="text" placeholder="System (e.g. ZXB-VC)" style="width:130px;" />
+            <select id="route-flag" title="EVE Route preference">
+              <option value="shortest">Shortest</option>
+              <option value="insecure">Less Secure</option>
+              <option value="secure">Safer</option>
+            </select>
+            <button id="btn-recon-sys" class="btn secondary">Recon</button>
+            <button id="btn-route-sys" class="btn">Route</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Integrations Drawer: Google Sheets + Nexum + EVE Metro -->
+      <div id="integrations-drawer" class="integrations-drawer">
+        <div class="integ-grid">
+          <!-- Box 1: Google Sheet Deep Audit Bridge -->
+          <div class="integ-box">
+            <div class="integ-title">
+              <span style="color:#7ee787;">Google Sheet Deep Audit Bridge</span>
+              <button id="btn-copy-code-gs" class="btn secondary tiny" title="Copy Code.gs to paste in Extensions -> Apps Script">Copy Code.gs</button>
+            </div>
+            <div class="muted" style="font-size:9.5px;">
+              Deploy Slice 8 <code>Code.gs</code> as a Web App (powers <strong>Deep Audit</strong> tabs &amp; collaborative <strong>Hubs &amp; Staging</strong> sync), then paste the <code>/exec</code> URL:
+            </div>
+            <input id="cfg-sheets-url" type="text" placeholder="https://script.google.com/macros/s/.../exec" style="width:100%;" />
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <label style="font-size:10px;color:#c9d1d9;cursor:pointer;">
+                <input id="cfg-sheets-auto" type="checkbox" checked /> Auto-open Sheet on Deep Audit
+              </label>
+              <button id="btn-test-sheet" class="btn secondary tiny">Test Sheet</button>
+            </div>
+          </div>
+
+          <!-- Box 2: Nexum Mapper API -->
+          <div class="integ-box">
+            <div class="integ-title">
+              <span style="color:#d2a8ff;">Nexum Wormhole Mapper (API v1)</span>
+              <div style="display:flex;gap:4px;">
+                <button id="btn-sim-nexum" class="btn secondary tiny" title="Load sample Nexum chain (9HXQ-G <-> 1DQ1-A, Jita <-> ZXB-VC) to test shortcuts">Test Chain</button>
+                <button id="btn-clear-sim" class="btn secondary tiny" title="Remove simulated Nexum chain">Clear Test</button>
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+              <input id="cfg-nexum-url" type="text" placeholder="https://eve-nexum.com" />
+              <input id="cfg-nexum-key" type="password" placeholder="Nexum Bearer API Key (🔑)" />
+            </div>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <button id="btn-fetch-nexum-maps" class="btn blue tiny">Fetch Maps</button>
+              <button id="btn-sync-shortcuts" class="btn tiny">Sync Nexum + EVE-Scout</button>
+            </div>
+            <div id="nexum-maps-chips" class="chan-chips" style="margin-top:2px;">
+              <span class="muted" style="font-size:9px;">Click Fetch Maps to choose which Nexum chains feed shortcut routing (leave empty to include all accessible maps).</span>
+            </div>
+          </div>
+
+          <!-- Box 3: EVE Metro Plug-In & Routing Defaults -->
+          <div class="integ-box">
+            <div class="integ-title">
+              <span style="color:#79c0ff;">EVE Metro (Optional) &amp; Filters</span>
+              <button id="btn-save-integ" class="btn tiny">Save Settings</button>
+            </div>
+            <input id="cfg-metro-url" type="text" placeholder="EVE Metro API Endpoint URL (optional)" style="width:100%;" />
+            <input id="cfg-metro-key" type="password" placeholder="EVE Metro API Key / Token (optional)" style="width:100%;" />
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px;">
+              <label style="font-size:9.5px;color:#c9d1d9;cursor:pointer;">
+                <input id="cfg-use-shortcuts" type="checkbox" checked /> Use WH Shortcuts
+              </label>
+              <select id="cfg-ship-size" title="Max fleet ship hull size for wormholes" style="font-size:10px;">
+                <option value="small">Frig / Dest (Small)</option>
+                <option value="medium" selected>Cruiser / BC (Med)</option>
+                <option value="large">Battleship (Large)</option>
+                <option value="xl">Capital (XL)</option>
+              </select>
+              <label style="font-size:9.5px;color:#c9d1d9;cursor:pointer;">
+                <input id="cfg-skip-crit" type="checkbox" checked /> Skip Crit/EOL
+              </label>
+            </div>
+          </div>
+        </div>
+        <div id="integ-status" class="integ-status">
+          <span id="integ-status-text">Configure Google Sheets Web App URL or Nexum API key, then click Save Settings.</span>
+        </div>
+      </div>
+
+      <!-- Main 2-Column Layout -->
+      <div class="workspace">
+        <!-- Left Pane: 4 Sub-Tabs -->
+        <div class="panel">
+          <div class="panel-header">
+            <div class="sub-tabs">
+              <button id="left-tab-finder" class="sub-tab active">Roam Finder</button>
+              <button id="left-tab-route" class="sub-tab">Route Ahead</button>
+              <button id="left-tab-obs" class="sub-tab">Scout / Agency Log</button>
+              <button id="left-tab-hubs" class="sub-tab">Hubs &amp; Staging</button>
+              <button id="left-tab-wh" class="sub-tab">Thera / Turnur WH</button>
+            </div>
+            <span id="left-status" class="muted">Select a Region and click Scan</span>
+          </div>
+
+          <div class="panel-body">
+            <!-- View 1: Region Target Table -->
+            <div id="pane-finder">
+              <div id="ess-key-banner" class="ess-key-banner"></div>
+              <div id="region-ship-meta" class="ship-meta-box">
+                <div class="ship-meta-hdr">
+                  <span id="ship-meta-title">Recent Flown Ships (7d zKill — Region &amp; Sov Alliances)</span>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <button id="btn-refresh-ship-meta" class="btn secondary tiny" title="Force refresh 7d zKillboard ship meta">Refresh</button>
+                    <button id="btn-toggle-ship-meta" class="btn secondary tiny" title="Collapse or expand ship list">Hide</button>
+                  </div>
+                </div>
+                <div id="ship-meta-body" class="ship-meta-list"></div>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>System</th>
+                    <th>Sec</th>
+                    <th>Sov</th>
+                    <th>Jumps</th>
+                    <th>LY</th>
+                    <th>NPC/1h</th>
+                    <th>Delta</th>
+                    <th>Kills/1h</th>
+                    <th>Jumps/1h</th>
+                    <th>Defense ETA</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="finder-tbody">
+                  <tr>
+                    <td colspan="11" class="muted" style="padding:18px;text-align:center;">
+                      Pick a Region (or filter by an <strong>ESS Key Quadrant</strong>) and press <strong>Scan Region</strong>. Sync <strong>Nexum / EVE-Scout</strong> in <strong>Integrations</strong> to highlight shorter wormhole shortcuts (<code>⚡</code>).
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- View 2: Hybrid Route Ahead -->
+            <div id="pane-route" style="display:none;">
+              <div class="route-controls">
+                <label style="cursor:pointer;color:#e6edf3;">
+                  <input id="rt-use-shortcuts" type="checkbox" checked /> Use WH Shortcuts (Nexum + Thera/Turnur + Metro)
+                </label>
+                <div class="field-inline">
+                  <span>Hull:</span>
+                  <select id="rt-ship-size">
+                    <option value="small">Frig/Dest</option>
+                    <option value="medium" selected>Cruiser/BC</option>
+                    <option value="large">Battleship</option>
+                    <option value="xl">Capital</option>
+                  </select>
+                </div>
+                <label style="cursor:pointer;color:#c9d1d9;">
+                  <input id="rt-skip-crit" type="checkbox" checked /> Skip Crit/EOL
+                </label>
+                <button id="btn-reroute" class="btn secondary tiny" style="margin-left:auto;">Re-Route</button>
+              </div>
+              <div id="route-shortcut-banner" class="shortcut-banner"></div>
+              <div id="route-summary" class="status-line">Enter a destination system above and click Route.</div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>System</th>
+                    <th>Via</th>
+                    <th>Sec</th>
+                    <th>Sov</th>
+                    <th>Jumps/1h</th>
+                    <th>Kills/1h</th>
+                    <th>Risk</th>
+                    <th>Intel / Signatures</th>
+                  </tr>
+                </thead>
+                <tbody id="route-tbody"></tbody>
+              </table>
+            </div>
+
+            <!-- View 3: Persistent Scout & Agency Observation Log -->
+            <div id="pane-obs" style="display:none;">
+              <div class="status-line">
+                Log verified in-game Agency ESS balances or scout checks (saved in SQLite; ages from VERIFIED &rarr; OUTDATED after 6h).
+              </div>
+              <div class="obs-form">
+                <input id="obs-sys" type="text" placeholder="System (e.g. ZXB-VC)" />
+                <input id="obs-res" type="number" min="0" step="10" placeholder="Reserve (M)" title="Reserve Bank ISK in Millions (e.g. 4120 = 4.12B)" />
+                <input id="obs-main" type="number" min="0" step="5" placeholder="Main (M)" title="Main Bank ISK in Millions" />
+                <input id="obs-notes" type="text" placeholder="Notes (e.g. quiet local, 2x Ishtar on dscan)" />
+                <button id="btn-add-obs" class="btn">Log</button>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>UTC Time</th>
+                    <th>System</th>
+                    <th>Reserve</th>
+                    <th>Main</th>
+                    <th>Status</th>
+                    <th>Notes</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="obs-tbody"></tbody>
+              </table>
+            </div>
+
+            <!-- View 3B: Recorded Hubs & Response Staging Directory (Synced with Google Sheet) -->
+            <div id="pane-hubs" style="display:none;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+                <span id="hubs-status" class="status-line" style="margin-bottom:0;">Synced with the 'Hubs &amp; Staging' tab in your Google Sheet</span>
+                <div style="display:flex;gap:5px;">
+                  <button id="btn-sync-hubs" class="btn blue tiny">Sync From Sheet</button>
+                  <button id="btn-open-hubs-sheet" class="btn green-outline tiny">Open Sheet Tab</button>
+                </div>
+              </div>
+
+              <div class="hub-form">
+                <input id="hub-sys" type="text" placeholder="System (e.g. 1DQ1-A)" />
+                <input id="hub-owner" type="text" placeholder="Alliance / Owner (e.g. Goonswarm)" />
+                <select id="hub-type">
+                  <option value="Alliance Staging">Alliance Staging</option>
+                  <option value="Capital Bridge Hub">Capital Bridge Hub</option>
+                  <option value="Standing Fleet Hub">Standing Fleet Hub</option>
+                  <option value="Friendly Home">Friendly Home</option>
+                  <option value="Trade / Transit Hub">Trade / Transit Hub</option>
+                </select>
+                <select id="hub-ly" title="Jump Drive Calibration V Drop Range">
+                  <option value="0">Subcap Only (0 LY)</option>
+                  <option value="6">Super/Titan (6 LY)</option>
+                  <option value="7">Cap/Dread/FAX (7 LY)</option>
+                  <option value="8">BLOPS/Lancer (8 LY)</option>
+                  <option value="10">JF/Rorq (10 LY)</option>
+                </select>
+                <div class="hub-form-row2">
+                  <label style="font-size:10px;color:#c9d1d9;cursor:pointer;white-space:nowrap;">
+                    <input id="hub-ans" type="checkbox" /> Ansiblex
+                  </label>
+                  <select id="hub-conf" style="font-size:10px;">
+                    <option value="VERIFIED">VERIFIED</option>
+                    <option value="PROBABLE">PROBABLE</option>
+                    <option value="OUTDATED">OUTDATED</option>
+                  </select>
+                  <input id="hub-notes" type="text" placeholder="Notes (e.g. Keepstar staging, active standing)" style="flex:1;" />
+                  <button id="btn-save-hub" class="btn tiny">Save + Push Sheet</button>
+                </div>
+              </div>
+
+              <table>
+                <thead>
+                  <tr>
+                    <th>System</th>
+                    <th>Owner</th>
+                    <th>Type</th>
+                    <th>Bridge LY</th>
+                    <th>Ansiblex</th>
+                    <th>Status / Date</th>
+                    <th>Notes</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="hubs-tbody"></tbody>
+              </table>
+            </div>
+
+            <!-- View 4: EVE-Scout Thera & Turnur Wormholes -->
+            <div id="pane-wh" style="display:none;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span id="wh-status" class="status-line" style="margin-bottom:0;">Public EVE-Scout Thera &amp; Turnur shortcuts (auto-fed into Route Ahead)</span>
+                <button id="btn-refresh-wh" class="btn blue tiny">Refresh EVE-Scout</button>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Hub</th>
+                    <th>K-Space</th>
+                    <th>Region</th>
+                    <th>Sigs (In/Out)</th>
+                    <th>Type / Size</th>
+                    <th>Life</th>
+                    <th>Jumps</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="wh-tbody">
+                  <tr><td colspan="8" class="muted" style="padding:12px;text-align:center;">Click <strong>Refresh EVE-Scout</strong> to pull live Thera &amp; Turnur connections.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column -->
+        <div class="right-col">
+          <!-- Right Top Pane: System/Alliance Recon, 168-Cell 7x24 Heatmap, Deep Audit & Google Sheet Export -->
+          <div class="panel">
+            <div class="panel-header">
+              <span id="recon-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Target Recon &amp; 7&times;24 UTC Matrix</span>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button id="btn-toggle-alliance" class="btn secondary tiny" title="Search any Alliance directly">Alliance</button>
+                <button id="btn-deep-audit" class="btn purple tiny" disabled title="On-demand audit of up to 25 deduplicated PvP killmails for the active System OR Alliance">Deep Audit</button>
+                <button id="btn-audit-sheet" class="btn green-outline tiny" disabled title="Run/Export Deep Audit directly to your Google Sheet and open it">Audit &rarr; Sheet</button>
+                <button id="btn-copy-brief" class="btn secondary tiny" disabled title="Copy formatted Discord/Fleet Markdown brief">Brief</button>
+                <button id="btn-copy-csv" class="btn secondary tiny" disabled title="Copy 168-cell (7x24) CSV matrix">CSV</button>
+                <button id="btn-pin-compare" class="btn secondary tiny" disabled title="Pin system to compare A vs B">Compare</button>
+                <button id="btn-clear-compare" class="btn secondary tiny" style="display:none;">Clear B</button>
+              </div>
+            </div>
+
+            <!-- Collapsible Alliance Search Bar -->
+            <div id="alliance-search-bar" class="alliance-search-bar">
+              <span class="muted">Alliance Name or ID:</span>
+              <input id="alliance-query-input" type="text" placeholder="e.g. The Initiative. or Brave Collective" style="flex:1;" />
+              <button id="btn-run-alliance" class="btn blue tiny">Lookup Alliance</button>
+            </div>
+
+            <div class="panel-body">
+              <div id="recon-placeholder" class="muted" style="padding:10px 0;">
+                Click any system on the left, in your Route, or in the Intel Feed to inspect its <strong>168-cell (7&times;24) UTC heatmap</strong>, rolling Prime/Off-Time windows, confidence badges, and BLOPS jump reach. Click <strong>Deep Audit</strong> or <strong>Audit &rarr; Sheet</strong> to send a full killmail breakdown straight to your Google Sheet.
+              </div>
+
+              <div id="recon-content" style="display:none;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div>
+                    <strong id="rc-name" style="font-size:13.5px;color:#58a6ff;"></strong>
+                    <span id="rc-sec" class="muted" style="margin-left:3px;"></span>
+                    <span id="rc-sov-pill" class="pill pill-hostile" style="margin-left:4px;"></span>
+                    <span id="rc-ly-pill" class="pill pill-ok" style="display:none;margin-left:4px;"></span>
+                  </div>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <span id="rc-conf-pill" class="pill pill-cool"></span>
+                    <span id="rc-tz-pill" class="pill pill-ok"></span>
+                  </div>
+                </div>
+
+                <div id="rc-ess-verdict" class="muted" style="margin-top:4px;color:#c9d1d9;"></div>
+                <div id="rc-obs-banner" class="muted" style="margin-top:3px;color:#3fb950;display:none;"></div>
+
+                <div class="recon-summary">
+                  <div class="stat-box">
+                    <div id="rc-stat-1-val" class="stat-val">—</div>
+                    <div id="rc-stat-1-lbl" class="stat-lbl">Jumps Away</div>
+                  </div>
+                  <div class="stat-box">
+                    <div id="rc-stat-2-val" class="stat-val">0</div>
+                    <div id="rc-stat-2-lbl" class="stat-lbl">NPC Kills / 1h</div>
+                  </div>
+                  <div class="stat-box">
+                    <div id="rc-stat-3-val" class="stat-val">0</div>
+                    <div id="rc-stat-3-lbl" class="stat-lbl">Ship / Pod / 1h</div>
+                  </div>
+                  <div class="stat-box">
+                    <div id="rc-stat-4-val" class="stat-val">0</div>
+                    <div id="rc-stat-4-lbl" class="stat-lbl">Jumps / 1h</div>
+                  </div>
+                </div>
+
+                <div id="rc-windows" class="windows-strip"></div>
+
+                <div id="rc-response-hubs" class="resp-hubs-box" style="display:none;"></div>
+
+                <div class="matrix-wrap">
+                  <div style="display:flex;justify-content:space-between;font-size:9.5px;flex-wrap:wrap;gap:4px;">
+                    <span id="rc-hm-source" style="color:#79c0ff;font-weight:600;">7&times;24 UTC Activity</span>
+                    <span id="rc-meta-line" class="muted"></span>
+                  </div>
+                  <div id="rc-matrix-grid" class="matrix-grid"></div>
+                  <div id="rc-dt-note" class="muted" style="font-size:8.5px;margin-top:3px;"></div>
+                </div>
+
+                <div id="rc-defenders" class="muted" style="margin-top:5px;"></div>
+                <div id="rc-intel-lines" class="muted" style="margin-top:3px;color:#f0c674;"></div>
+
+                <!-- On-Demand Deep Audit Results Card -->
+                <div id="audit-card" class="audit-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong id="audit-header" style="color:#d2a8ff;">DEEP AUDIT</strong>
+                    <span id="audit-conf-pill" class="pill pill-purple"></span>
+                  </div>
+                  <div id="audit-span" class="muted" style="margin-top:2px;"></div>
+                  <div id="sheet-status-bar" class="sheet-status-bar"></div>
+                  <div id="audit-metrics" class="audit-grid"></div>
+                  <div id="audit-breakdowns" class="audit-cols"></div>
+                  <div id="audit-notes" class="muted" style="margin-top:6px;"></div>
+                </div>
+
+                <!-- Side-by-Side System Comparison Card -->
+                <div id="compare-card" class="compare-card">
+                  <div style="font-weight:700;color:#79c0ff;margin-bottom:3px;">Side-by-Side Comparison (Current A vs Pinned B)</div>
+                  <div id="compare-body"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Bottom Pane: Filtered Fleet + Alliance Intel Feed -->
+          <div class="panel">
+            <div class="panel-header">
+              <span>Fleet &amp; Alliance Intel Feed</span>
+              <div style="display:flex;gap:4px;align-items:center;">
+                <label style="font-size:10px;font-weight:400;color:#c9d1d9;cursor:pointer;">
+                  <input id="chk-home-only" type="checkbox" /> Home Only
+                </label>
+                <label style="font-size:10px;font-weight:400;color:#8b949e;cursor:pointer;">
+                  <input id="chk-show-junk" type="checkbox" /> Junk
+                </label>
+                <button id="btn-sim-intel" class="btn secondary tiny" title="Inject sample Fleet &amp; Alliance intel lines">Test</button>
+                <button id="btn-channels-cfg" class="btn blue tiny">Channels / Home</button>
+              </div>
+            </div>
+
+            <div id="intel-config-drawer" class="intel-config-drawer">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <div class="field-inline">
+                  <span>Home System:</span>
+                  <input id="cfg-home-sys" type="text" placeholder="e.g. 9HXQ-G or 1DQ1-A" style="width:120px;" />
+                </div>
+                <div class="field-inline">
+                  <span>Alert &le;</span>
+                  <input id="cfg-home-jumps" type="number" min="1" max="20" value="5" style="width:46px;" />
+                  <span>jumps</span>
+                </div>
+                <button id="btn-discover-chans" class="btn secondary tiny">Scan Chatlogs</button>
+                <button id="btn-save-intel-cfg" class="btn tiny">Save</button>
+                <button id="btn-clear-feed" class="btn secondary tiny">Clear</button>
+              </div>
+              <div style="margin-top:4px;" class="muted">
+                Fleet chat is always watched. Click discovered channels (or enter comma-separated prefixes) for Alliance / Home Intel:
+              </div>
+              <div class="field-inline" style="margin-top:4px;">
+                <input id="cfg-chan-prefixes" type="text" placeholder="e.g. Intel, Delve, Imperium, Catch" style="width:100%;" />
+              </div>
+              <div id="discovered-chans" class="chan-chips"></div>
+              <div id="watched-files-line" class="muted" style="margin-top:3px;font-size:9px;"></div>
+            </div>
+
+            <div class="panel-body">
+              <div id="feed-list" class="feed-list">
+                <div class="muted" style="padding:8px 0;">
+                  Watching <strong>Fleet_*.txt</strong> and configured Alliance Intel chatlogs. Click <strong>Channels / Home</strong> to pick channels or <strong>Test</strong> to preview filtering.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/scouting.ts"></script>
+  </body>
+</html>

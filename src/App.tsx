@@ -143,6 +143,7 @@ function App() {
   const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const [appVersion, setAppVersion] = useState<string>("");
   const [syncing, setSyncing] = useState(false);
+  const [openingIntel, setOpeningIntel] = useState(false);
   const [addingChar, setAddingChar] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [message, setMessage] = useState<string>("");
@@ -159,6 +160,18 @@ function App() {
       setDashboard(data);
     } catch (err) {
       setError(`Failed to load local data: ${String(err)}`);
+    }
+  }
+
+  async function handleOpenIntel() {
+    setOpeningIntel(true);
+    setError("");
+    try {
+      await invoke("open_intel_window");
+    } catch (err) {
+      setError(`Failed to open Intel & Scouting window: ${String(err)}`);
+    } finally {
+      setOpeningIntel(false);
     }
   }
 
@@ -319,7 +332,24 @@ function App() {
         {navBtn("wallet", "Wallet")}
         {navBtn("accounts", "Accounts & Updates")}
 
-        <div style={{ marginTop: "auto", paddingTop: "1rem" }}>
+        <div style={{ marginTop: "auto", paddingTop: "1rem", display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+          <button
+            onClick={handleOpenIntel}
+            disabled={openingIntel}
+            style={{
+              width: "100%",
+              padding: "0.65rem",
+              fontWeight: 600,
+              borderRadius: 6,
+              border: "1px solid #d29922",
+              background: "rgba(227, 179, 65, 0.16)",
+              color: "#f0c674",
+              cursor: openingIntel ? "wait" : "pointer",
+            }}
+          >
+            {openingIntel ? "Opening Intel..." : "Intel & Scouting"}
+          </button>
+
           <button
             onClick={handleSyncNow}
             disabled={syncing || characters.length === 0}

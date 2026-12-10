@@ -1,6 +1,6 @@
 [package]
 name = "eve-indy-desk"
-version = "0.2.1"
+version = "0.3.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -20,16 +20,20 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "form", "charset", "http2", "system-proxy"] }
-tokio = { version = "1", features = ["net", "io-util", "time"] }
+tokio = { version = "1", features = ["net", "io-util", "time", "sync", "macros", "rt"] }
 sha2 = "0.11"
 base64 = "0.23"
 getrandom = "0.4"
+rand = "0.8"
 url = "2"
-tauri-plugin-process = "2"
+urlencoding = "2"
+open = "5"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
