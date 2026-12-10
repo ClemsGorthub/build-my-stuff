@@ -476,34 +476,64 @@ pub fn spawn_log_watcher(
                 let active_intel_files = find_latest_intel_chat_files(&chat_dir, &watched_prefixes);
                 let mut watched_names: Vec<String> = Vec::new();
 
+                const INTEL_MAX_AGE_SECS: i64 = 15 * 60; // Only keep fresh intel from the last 15 minutes
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let freshness_cutoff = now_secs - INTEL_MAX_AGE_SECS;
+
+                // Automatically prune expired intel from memory even when chat is quiet
+                if let Ok(mut feed) = intel_feed_state.lock() {
+                    feed.retain(|r| r.timestamp_epoch >= freshness_cutoff);
+                }
+
                 for (chan_name, chan_kind, path) in active_intel_files {
                     watched_names.push(format!("{} ({})", chan_name, chan_kind));
 
                     if !intel_file_offsets.contains_key(&path) {
-                        // First time attaching to this log file: read only the last ~6 KB (~15-25 lines)
-                        // so recent intel appears immediately without flooding hours of old chat.
+                        // First time attaching to this log file:
+                        // If the file hasn't been modified in the last 15 minutes (old/offline session),
+                        // jump straight to EOF so zero old intel is loaded or displayed.
                         if let Ok(mut f) = File::open(&path) {
-                            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-                            let start = len.saturating_sub(6144);
-                            let aligned = start - (start % 2);
-                            if f.seek(SeekFrom::Start(aligned)).is_ok() {
-                                let mut buf = Vec::new();
-                                if f.read_to_end(&mut buf).is_ok() {
-                                    intel_file_offsets.insert(path.clone(), aligned + buf.len() as u64);
-                                    let text = decode_eve_chat_bytes(&buf);
-                                    for line in text.lines() {
-                                        if let Some(rep) = parse_intel_chat_line(
-                                            line,
-                                            &chan_name,
-                                            &chan_kind,
-                                            &known_sys,
-                                        ) {
-                                            push_intel_report(&intel_feed_state, &app, rep);
+                            let meta = f.metadata().ok();
+                            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                            let mod_secs = meta
+                                .as_ref()
+                                .and_then(|m| m.modified().ok())
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+
+                            if mod_secs < freshness_cutoff {
+                                intel_file_offsets.insert(path.clone(), len);
+                            } else {
+                                // Active session file: scan last ~6 KB, but ONLY ingest lines whose
+                                // real EVE UTC timestamp is within the last 15 minutes.
+                                let start = len.saturating_sub(6144);
+                                let aligned = start - (start % 2);
+                                if f.seek(SeekFrom::Start(aligned)).is_ok() {
+                                    let mut buf = Vec::new();
+                                    if f.read_to_end(&mut buf).is_ok() {
+                                        intel_file_offsets
+                                            .insert(path.clone(), aligned + buf.len() as u64);
+                                        let text = decode_eve_chat_bytes(&buf);
+                                        for line in text.lines() {
+                                            if let Some(rep) = parse_intel_chat_line(
+                                                line,
+                                                &chan_name,
+                                                &chan_kind,
+                                                &known_sys,
+                                            ) {
+                                                if rep.timestamp_epoch >= freshness_cutoff {
+                                                    push_intel_report(&intel_feed_state, &app, rep);
+                                                }
+                                            }
                                         }
                                     }
+                                } else {
+                                    intel_file_offsets.insert(path.clone(), len);
                                 }
-                            } else {
-                                intel_file_offsets.insert(path.clone(), len);
                             }
                         }
                     } else if let Ok(mut f) = File::open(&path) {
@@ -524,7 +554,9 @@ pub fn spawn_log_watcher(
                                             &chan_kind,
                                             &known_sys,
                                         ) {
-                                            push_intel_report(&intel_feed_state, &app, rep);
+                                            if rep.timestamp_epoch >= freshness_cutoff {
+                                                push_intel_report(&intel_feed_state, &app, rep);
+                                            }
                                         }
                                     }
                                 }
@@ -568,7 +600,17 @@ fn push_intel_report(
     app: &AppHandle,
     report: IntelChatReport,
 ) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let cutoff = now_secs - (15 * 60);
+    if report.timestamp_epoch < cutoff {
+        return;
+    }
+
     if let Ok(mut feed) = feed_state.lock() {
+        feed.retain(|r| r.timestamp_epoch >= cutoff);
         // Deduplicate by ID
         if feed.iter().any(|r| r.id == report.id) {
             return;

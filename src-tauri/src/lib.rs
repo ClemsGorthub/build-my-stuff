@@ -122,6 +122,7 @@ pub fn run() {
             fc::commands::get_route_ahead,
             fc::commands::get_system_recon,
             fc::commands::get_ess_quadrants,
+            fc::commands::get_npc_delta_status,
             fc::commands::get_region_ship_meta,
             fc::commands::run_system_deep_audit,
             fc::commands::run_alliance_deep_audit,

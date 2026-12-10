@@ -11,12 +11,45 @@
         padding: 0;
         font-family: "Segoe UI", system-ui, sans-serif;
       }
+      :root {
+        --font-scale: 1;
+        --row-pad: 4px;
+        --left-col-pct: 52%;
+        --recon-row-pct: 60%;
+        --bg-app: #0b0f16;
+        --bg-panel: #121822;
+        --bg-panel-hdr: #161d29;
+        --bg-inset: #0d1117;
+        --border-panel: rgba(255, 255, 255, 0.12);
+        --text-main: #e6edf3;
+        --text-muted: #8b949e;
+      }
+      body[data-theme="oled"] {
+        --bg-app: #000000;
+        --bg-panel: #080b10;
+        --bg-panel-hdr: #0f141c;
+        --bg-inset: #040608;
+        --border-panel: rgba(255, 255, 255, 0.14);
+        --text-main: #f0f6fc;
+        --text-muted: #9aa4b0;
+      }
+      body[data-theme="slate"] {
+        --bg-app: #101620;
+        --bg-panel: #192230;
+        --bg-panel-hdr: #202b3c;
+        --bg-inset: #131a25;
+        --border-panel: rgba(139, 178, 255, 0.24);
+        --text-main: #f6f8fa;
+        --text-muted: #a8b3c2;
+      }
       html, body {
         height: 100%;
-        background: #0b0f16;
-        color: #e6edf3;
+        background: var(--bg-app);
+        color: var(--text-main);
         overflow: hidden;
       }
+      body.resizing-v { cursor: col-resize !important; user-select: none !important; }
+      body.resizing-h { cursor: row-resize !important; user-select: none !important; }
       .app {
         display: flex;
         flex-direction: column;
@@ -31,10 +64,10 @@
         flex-direction: column;
         gap: 6px;
         padding: 7px 10px;
-        background: #121822;
+        background: var(--bg-panel);
         border: 1px solid rgba(88, 166, 255, 0.35);
         border-radius: 6px;
-        font-size: 11.5px;
+        font-size: calc(11.5px * var(--font-scale, 1));
       }
       .top-row {
         display: flex;
@@ -49,7 +82,7 @@
         padding: 2px 7px;
         border-radius: 4px;
         font-weight: 700;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         white-space: nowrap;
       }
       .badge-utc {
@@ -59,18 +92,18 @@
         padding: 2px 7px;
         border-radius: 4px;
         font-weight: 700;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         font-family: Consolas, monospace;
         white-space: nowrap;
       }
       .badge-shortcut {
         background: rgba(139, 148, 158, 0.16);
         border: 1px solid rgba(139, 148, 158, 0.35);
-        color: #8b949e;
+        color: var(--text-muted);
         padding: 2px 7px;
         border-radius: 4px;
         font-weight: 700;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
         white-space: nowrap;
       }
       .badge-shortcut.live {
@@ -83,16 +116,16 @@
         display: flex;
         align-items: center;
         gap: 4px;
-        font-size: 10.5px;
-        color: #8b949e;
+        font-size: calc(10.5px * var(--font-scale, 1));
+        color: var(--text-muted);
       }
       input[type="text"], input[type="password"], input[type="number"], select {
-        background: #0d1117;
-        color: #e6edf3;
+        background: var(--bg-inset);
+        color: var(--text-main);
         border: 1px solid rgba(255, 255, 255, 0.2);
         border-radius: 4px;
         padding: 3px 6px;
-        font-size: 11px;
+        font-size: calc(11px * var(--font-scale, 1));
       }
       .btn {
         background: #238636;
@@ -101,7 +134,7 @@
         padding: 3px 8px;
         border-radius: 4px;
         cursor: pointer;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         font-weight: 600;
         white-space: nowrap;
       }
@@ -112,7 +145,7 @@
       .btn.purple { background: #6e40c9; color: #fff; border-color: #a371f7; }
       .btn.green-outline { background: rgba(35, 134, 54, 0.25); border-color: #3fb950; color: #7ee787; }
       .btn.danger { background: #b62324; color: #fff; }
-      .btn.tiny { padding: 2px 6px; font-size: 9.5px; }
+      .btn.tiny { padding: 2px 6px; font-size: calc(9.5px * var(--font-scale, 1)); }
 
       /* Collapsible Integrations Drawer (Sheets + Nexum + EVE Metro) */
       .integrations-drawer {
@@ -121,7 +154,7 @@
         background: #0f1621;
         border: 1px solid rgba(163, 113, 247, 0.5);
         border-radius: 6px;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
       }
       .integrations-drawer.open { display: block; }
       .integ-grid {
@@ -130,7 +163,7 @@
         gap: 10px;
       }
       .integ-box {
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 5px;
         padding: 7px 8px;
@@ -140,14 +173,14 @@
       }
       .integ-title {
         font-weight: 700;
-        font-size: 11px;
+        font-size: calc(11px * var(--font-scale, 1));
         display: flex;
         justify-content: space-between;
         align-items: center;
       }
       .integ-status {
         margin-top: 6px;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
         color: #79c0ff;
         display: flex;
         justify-content: space-between;
@@ -156,23 +189,112 @@
       }
       .integ-status.err { color: #ff7b72; }
 
-      /* Main 2-Column Workspace */
+      /* Main 2-Column Workspace with Draggable Splitters */
       .workspace {
         flex: 1;
         display: grid;
-        grid-template-columns: 1.18fr 1.08fr;
-        gap: 8px;
+        grid-template-columns: var(--left-col-pct, 52%) 8px minmax(260px, 1fr);
+        gap: 0;
         min-height: 0;
       }
       .right-col {
         display: grid;
-        grid-template-rows: 1.28fr 0.85fr;
-        gap: 8px;
+        grid-template-rows: var(--recon-row-pct, 60%) 8px minmax(120px, 1fr);
+        gap: 0;
         min-height: 0;
+        min-width: 0;
+      }
+      .right-col.feed-hidden {
+        grid-template-rows: 1fr;
+      }
+      .right-col.feed-hidden #splitter-row,
+      .right-col.feed-hidden #panel-intel-feed {
+        display: none;
+      }
+      .splitter {
+        position: relative;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: none;
+        transition: background 0.12s ease;
+      }
+      .splitter-v {
+        cursor: col-resize;
+        width: 8px;
+        height: 100%;
+      }
+      .splitter-h {
+        cursor: row-resize;
+        height: 8px;
+        width: 100%;
+      }
+      .splitter::after {
+        content: "";
+        border-radius: 99px;
+        background: rgba(139, 148, 158, 0.35);
+        transition: background 0.12s ease;
+      }
+      .splitter-v::after {
+        width: 3px;
+        height: 36px;
+      }
+      .splitter-h::after {
+        height: 3px;
+        width: 44px;
+      }
+      .splitter:hover,
+      .splitter.dragging {
+        background: rgba(88, 166, 255, 0.18);
+      }
+      .splitter:hover::after,
+      .splitter.dragging::after {
+        background: #58a6ff;
+      }
+      .settings-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      @media (max-width: 820px) {
+        .settings-grid { grid-template-columns: 1fr; }
+      }
+      .settings-card {
+        background: var(--bg-inset);
+        border: 1px solid var(--border-panel);
+        border-radius: 5px;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .settings-card h4 {
+        font-size: calc(11.5px * var(--font-scale, 1));
+        color: #79c0ff;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding-bottom: 4px;
+      }
+      .setting-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: calc(10.5px * var(--font-scale, 1));
+      }
+      .setting-presets {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+      .setting-presets .btn.active-preset {
+        background: #1f6feb;
+        border-color: #58a6ff;
+        color: #fff;
       }
       .panel {
-        background: #121822;
-        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: var(--bg-panel);
+        border: 1px solid var(--border-panel);
         border-radius: 6px;
         display: flex;
         flex-direction: column;
@@ -185,9 +307,9 @@
         justify-content: space-between;
         gap: 6px;
         padding: 6px 10px;
-        background: #161d29;
+        background: var(--bg-panel-hdr);
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        font-size: 11.5px;
+        font-size: calc(11.5px * var(--font-scale, 1));
         font-weight: 700;
       }
       .panel-body {
@@ -206,7 +328,7 @@
         padding: 2px 7px;
         border-radius: 4px;
         cursor: pointer;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         font-weight: 600;
       }
       .sub-tab.active { background: #1f6feb; border-color: #58a6ff; color: #fff; }
@@ -214,21 +336,21 @@
       table {
         width: 100%;
         border-collapse: collapse;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
       }
       th {
         text-align: left;
-        padding: 4px 5px;
-        color: #8b949e;
+        padding: var(--row-pad, 4px) 5px;
+        color: var(--text-muted);
         border-bottom: 1px solid rgba(255,255,255,0.12);
-        font-size: 9.5px;
+        font-size: calc(9.5px * var(--font-scale, 1));
         text-transform: uppercase;
         position: sticky;
         top: 0;
-        background: #121822;
+        background: var(--bg-panel);
       }
       td {
-        padding: 4px 5px;
+        padding: var(--row-pad, 4px) 5px;
         border-bottom: 1px solid rgba(255,255,255,0.06);
         vertical-align: middle;
       }
@@ -244,10 +366,10 @@
         gap: 8px;
         margin-bottom: 6px;
         padding: 5px 7px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(255, 255, 255, 0.08);
         border-radius: 4px;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
       }
       .shortcut-banner {
         display: none;
@@ -257,7 +379,7 @@
         border: 1px solid rgba(63, 185, 80, 0.65);
         border-radius: 4px;
         color: #7ee787;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         font-weight: 600;
       }
       .shortcut-banner.visible { display: block; }
@@ -267,13 +389,13 @@
         display: inline-block;
         padding: 1px 5px;
         border-radius: 3px;
-        font-size: 9px;
+        font-size: calc(9px * var(--font-scale, 1));
         font-weight: 700;
       }
       .pill-hot { background: rgba(255, 77, 79, 0.28); color: #ff7b72; border: 1px solid rgba(255, 77, 79, 0.5); }
       .pill-warm { background: rgba(210, 153, 34, 0.28); color: #f0c674; border: 1px solid rgba(210, 153, 34, 0.5); }
       .pill-cool { background: rgba(88, 166, 255, 0.2); color: #79c0ff; }
-      .pill-cold { background: rgba(139, 148, 158, 0.18); color: #8b949e; }
+      .pill-cold { background: rgba(139, 148, 158, 0.18); color: var(--text-muted); }
       .pill-blue { background: rgba(31, 111, 235, 0.35); color: #79c0ff; border: 1px solid rgba(88, 166, 255, 0.45); }
       .pill-hostile { background: rgba(218, 54, 51, 0.26); color: #ffb3b3; }
       .pill-ok { background: rgba(35, 134, 54, 0.32); color: #3fb950; border: 1px solid rgba(63, 185, 80, 0.45); }
@@ -286,7 +408,7 @@
         background: rgba(210, 153, 34, 0.14);
         border: 1px solid rgba(210, 153, 34, 0.45);
         border-radius: 4px;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         color: #f0c674;
       }
       .ess-key-banner.visible { display: block; }
@@ -296,10 +418,10 @@
         display: none;
         margin-bottom: 6px;
         padding: 6px 8px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(88, 166, 255, 0.28);
         border-radius: 5px;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
       }
       .ship-meta-box.visible { display: block; }
       .ship-meta-hdr {
@@ -312,7 +434,10 @@
         color: #79c0ff;
       }
       .ship-meta-list {
-        max-height: 122px;
+        height: 112px;
+        min-height: 44px;
+        max-height: 360px;
+        resize: vertical;
         overflow-y: auto;
         display: flex;
         flex-direction: column;
@@ -341,7 +466,7 @@
         color: #c9d1d9;
         padding: 0px 4px;
         border-radius: 3px;
-        font-size: 9px;
+        font-size: calc(9px * var(--font-scale, 1));
         white-space: nowrap;
       }
       .ship-chip.overlap {
@@ -355,7 +480,7 @@
       .alliance-search-bar {
         display: none;
         padding: 6px 10px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border-bottom: 1px solid rgba(88, 166, 255, 0.3);
         gap: 6px;
         align-items: center;
@@ -369,22 +494,22 @@
         margin-top: 6px;
       }
       .stat-box {
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(255,255,255,0.08);
         border-radius: 4px;
         padding: 4px 5px;
         text-align: center;
       }
-      .stat-val { font-size: 12px; font-weight: 700; color: #e6edf3; }
-      .stat-lbl { font-size: 8.5px; color: #8b949e; margin-top: 1px; }
+      .stat-val { font-size: calc(12px * var(--font-scale, 1)); font-weight: 700; color: var(--text-main); }
+      .stat-lbl { font-size: calc(8.5px * var(--font-scale, 1)); color: var(--text-muted); margin-top: 1px; }
 
       .windows-strip {
         margin-top: 6px;
         padding: 5px 7px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(255,255,255,0.08);
         border-radius: 4px;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: 4px 10px;
@@ -394,7 +519,7 @@
       .matrix-wrap {
         margin-top: 6px;
         padding: 6px 7px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(255,255,255,0.08);
         border-radius: 4px;
       }
@@ -406,7 +531,7 @@
         align-items: center;
       }
       .mx-hdr {
-        font-size: 8px;
+        font-size: calc(8px * var(--font-scale, 1));
         color: #6e7681;
         text-align: center;
         font-family: Consolas, monospace;
@@ -414,8 +539,8 @@
       .mx-hdr.dt { color: #f0c674; font-weight: 700; }
       .mx-hdr.now-col { color: #3fb950; font-weight: 700; }
       .mx-day {
-        font-size: 8.5px;
-        color: #8b949e;
+        font-size: calc(8.5px * var(--font-scale, 1));
+        color: var(--text-muted);
         font-weight: 600;
       }
       .mx-day.now-day { color: #3fb950; font-weight: 700; }
@@ -443,7 +568,7 @@
         background: rgba(110, 64, 201, 0.12);
         border: 1px solid rgba(163, 113, 247, 0.55);
         border-radius: 5px;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
       }
       .audit-card.visible { display: block; }
       .audit-grid {
@@ -454,21 +579,54 @@
       }
       .audit-cols {
         display: grid;
-        grid-template-columns: 1fr 1fr 1fr;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
         gap: 6px;
         margin-top: 6px;
+      }
+      .doctrine-comps-wrap {
+        margin-top: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .doctrine-comp-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 7px;
+        background: rgba(13, 17, 23, 0.9);
+        border: 1px solid rgba(163, 113, 247, 0.3);
+        border-radius: 4px;
+        font-size: calc(10px * var(--font-scale, 1));
+      }
+      .delta-pill {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 3px;
+        font-size: calc(9.5px * var(--font-scale, 1));
+        font-weight: 600;
+        background: rgba(210, 153, 34, 0.16);
+        border: 1px solid rgba(210, 153, 34, 0.45);
+        color: #f0c674;
+        white-space: nowrap;
+      }
+      .delta-pill.live {
+        background: rgba(35, 134, 54, 0.24);
+        border-color: rgba(63, 185, 80, 0.55);
+        color: #3fb950;
       }
       .audit-box {
         background: rgba(13, 17, 23, 0.85);
         border: 1px solid rgba(255,255,255,0.08);
         border-radius: 4px;
         padding: 5px 6px;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
       }
       .audit-list { margin-left: 14px; margin-top: 3px; color: #c9d1d9; }
       .sheet-status-bar {
         margin-top: 5px;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
         color: #7ee787;
       }
       .sheet-status-bar.err { color: #ff7b72; }
@@ -479,7 +637,7 @@
         background: rgba(31, 111, 235, 0.1);
         border: 1px solid rgba(88, 166, 255, 0.35);
         border-radius: 4px;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
         display: none;
       }
       .compare-card.visible { display: block; }
@@ -491,7 +649,7 @@
         gap: 5px;
         margin-bottom: 8px;
         padding: 7px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(88, 166, 255, 0.25);
         border-radius: 4px;
       }
@@ -500,9 +658,9 @@
       .intel-config-drawer {
         display: none;
         padding: 7px 8px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border-bottom: 1px solid rgba(88, 166, 255, 0.3);
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
       }
       .intel-config-drawer.open { display: block; }
       .chan-chips {
@@ -519,7 +677,7 @@
         color: #c9d1d9;
         padding: 2px 6px;
         border-radius: 4px;
-        font-size: 9.5px;
+        font-size: calc(9.5px * var(--font-scale, 1));
         cursor: pointer;
       }
       .chan-chip.active {
@@ -537,9 +695,9 @@
       .feed-card {
         padding: 5px 7px;
         border-radius: 4px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border-left: 3px solid #58a6ff;
-        font-size: 10.5px;
+        font-size: calc(10.5px * var(--font-scale, 1));
       }
       .feed-card.home-threat {
         background: rgba(218, 54, 51, 0.16);
@@ -557,9 +715,9 @@
         gap: 6px;
         margin-bottom: 2px;
       }
-      .feed-msg { color: #e6edf3; word-break: break-word; }
-      .feed-meta { font-size: 9px; color: #8b949e; margin-top: 2px; }
-      .status-line { font-size: 10.5px; color: #79c0ff; margin-bottom: 6px; }
+      .feed-msg { color: var(--text-main); word-break: break-word; }
+      .feed-meta { font-size: calc(9px * var(--font-scale, 1)); color: var(--text-muted); margin-top: 2px; }
+      .status-line { font-size: calc(10.5px * var(--font-scale, 1)); color: #79c0ff; margin-bottom: 6px; }
 
       .hub-form {
         display: grid;
@@ -567,7 +725,7 @@
         gap: 5px;
         margin-bottom: 6px;
         padding: 7px;
-        background: #0d1117;
+        background: var(--bg-inset);
         border: 1px solid rgba(126, 231, 135, 0.3);
         border-radius: 4px;
       }
@@ -583,7 +741,7 @@
         background: rgba(182, 35, 36, 0.1);
         border: 1px solid rgba(255, 123, 114, 0.35);
         border-radius: 4px;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
       }
       .resp-hub-row {
         display: flex;
@@ -602,9 +760,9 @@
         border-radius: 3px;
         color: #ffd8d8;
         font-weight: 700;
-        font-size: 10px;
+        font-size: calc(10px * var(--font-scale, 1));
       }
-      .muted { color: #8b949e; font-size: 10px; }
+      .muted { color: var(--text-muted); font-size: calc(10px * var(--font-scale, 1)); }
     </style>
   </head>
   <body>
@@ -690,12 +848,12 @@
               <span style="color:#7ee787;">Google Sheet Deep Audit Bridge</span>
               <button id="btn-copy-code-gs" class="btn secondary tiny" title="Copy Code.gs to paste in Extensions -> Apps Script">Copy Code.gs</button>
             </div>
-            <div class="muted" style="font-size:9.5px;">
+            <div class="muted" style="font-size: calc(9.5px * var(--font-scale, 1));">
               Deploy Slice 8 <code>Code.gs</code> as a Web App (powers <strong>Deep Audit</strong> tabs &amp; collaborative <strong>Hubs &amp; Staging</strong> sync), then paste the <code>/exec</code> URL:
             </div>
             <input id="cfg-sheets-url" type="text" placeholder="https://script.google.com/macros/s/.../exec" style="width:100%;" />
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <label style="font-size:10px;color:#c9d1d9;cursor:pointer;">
+              <label style="font-size: calc(10px * var(--font-scale, 1));color:#c9d1d9;cursor:pointer;">
                 <input id="cfg-sheets-auto" type="checkbox" checked /> Auto-open Sheet on Deep Audit
               </label>
               <button id="btn-test-sheet" class="btn secondary tiny">Test Sheet</button>
@@ -720,7 +878,7 @@
               <button id="btn-sync-shortcuts" class="btn tiny">Sync Nexum + EVE-Scout</button>
             </div>
             <div id="nexum-maps-chips" class="chan-chips" style="margin-top:2px;">
-              <span class="muted" style="font-size:9px;">Click Fetch Maps to choose which Nexum chains feed shortcut routing (leave empty to include all accessible maps).</span>
+              <span class="muted" style="font-size: calc(9px * var(--font-scale, 1));">Click Fetch Maps to choose which Nexum chains feed shortcut routing (leave empty to include all accessible maps).</span>
             </div>
           </div>
 
@@ -733,16 +891,16 @@
             <input id="cfg-metro-url" type="text" placeholder="EVE Metro API Endpoint URL (optional)" style="width:100%;" />
             <input id="cfg-metro-key" type="password" placeholder="EVE Metro API Key / Token (optional)" style="width:100%;" />
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px;">
-              <label style="font-size:9.5px;color:#c9d1d9;cursor:pointer;">
+              <label style="font-size: calc(9.5px * var(--font-scale, 1));color:#c9d1d9;cursor:pointer;">
                 <input id="cfg-use-shortcuts" type="checkbox" checked /> Use WH Shortcuts
               </label>
-              <select id="cfg-ship-size" title="Max fleet ship hull size for wormholes" style="font-size:10px;">
+              <select id="cfg-ship-size" title="Max fleet ship hull size for wormholes" style="font-size: calc(10px * var(--font-scale, 1));">
                 <option value="small">Frig / Dest (Small)</option>
                 <option value="medium" selected>Cruiser / BC (Med)</option>
                 <option value="large">Battleship (Large)</option>
                 <option value="xl">Capital (XL)</option>
               </select>
-              <label style="font-size:9.5px;color:#c9d1d9;cursor:pointer;">
+              <label style="font-size: calc(9.5px * var(--font-scale, 1));color:#c9d1d9;cursor:pointer;">
                 <input id="cfg-skip-crit" type="checkbox" checked /> Skip Crit/EOL
               </label>
             </div>
@@ -754,7 +912,7 @@
       </div>
 
       <!-- Main 2-Column Layout -->
-      <div class="workspace">
+      <div id="workspace" class="workspace">
         <!-- Left Pane: 4 Sub-Tabs -->
         <div class="panel">
           <div class="panel-header">
@@ -764,8 +922,12 @@
               <button id="left-tab-obs" class="sub-tab">Scout / Agency Log</button>
               <button id="left-tab-hubs" class="sub-tab">Hubs &amp; Staging</button>
               <button id="left-tab-wh" class="sub-tab">Thera / Turnur WH</button>
+              <button id="left-tab-settings" class="sub-tab" title="Text size, theme, panel sizing &amp; thresholds">⚙ Settings</button>
             </div>
-            <span id="left-status" class="muted">Select a Region and click Scan</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+              <span id="delta-status-pill" class="delta-pill" title="Local SQLite tray poller tracks hourly ESI NPC kill snapshots (no external server)">Delta: Checking...</span>
+              <span id="left-status" class="muted">Select a Region and click Scan</span>
+            </div>
           </div>
 
           <div class="panel-body">
@@ -904,10 +1066,10 @@
                   <option value="10">JF/Rorq (10 LY)</option>
                 </select>
                 <div class="hub-form-row2">
-                  <label style="font-size:10px;color:#c9d1d9;cursor:pointer;white-space:nowrap;">
+                  <label style="font-size: calc(10px * var(--font-scale, 1));color:#c9d1d9;cursor:pointer;white-space:nowrap;">
                     <input id="hub-ans" type="checkbox" /> Ansiblex
                   </label>
-                  <select id="hub-conf" style="font-size:10px;">
+                  <select id="hub-conf" style="font-size: calc(10px * var(--font-scale, 1));">
                     <option value="VERIFIED">VERIFIED</option>
                     <option value="PROBABLE">PROBABLE</option>
                     <option value="OUTDATED">OUTDATED</option>
@@ -958,19 +1120,122 @@
                 </tbody>
               </table>
             </div>
+
+            <!-- View 5: UI Appearance, Resizable Layout & Scouting Settings -->
+            <div id="pane-settings" style="display:none;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;gap:6px;flex-wrap:wrap;">
+                <span class="status-line" style="margin-bottom:0;">Saved locally on this PC. Drag the divider bars between boxes to resize panels anytime (double-click a divider to reset).</span>
+                <button id="btn-reset-ui-settings" class="btn danger tiny">Reset Defaults</button>
+              </div>
+
+              <div class="settings-grid">
+                <!-- Card 1: Text Size & Readability -->
+                <div class="settings-card">
+                  <h4>Text Size &amp; Appearance</h4>
+                  <div class="setting-row">
+                    <span>Text Size: <strong id="set-font-val">100%</strong></span>
+                    <input id="set-font-scale" type="range" min="85" max="140" step="5" value="100" style="width:130px;" />
+                  </div>
+                  <div class="setting-presets" id="font-presets">
+                    <button class="btn secondary tiny" data-scale="90">Compact 90%</button>
+                    <button class="btn secondary tiny" data-scale="100">Default 100%</button>
+                    <button class="btn secondary tiny" data-scale="115">Large 115%</button>
+                    <button class="btn secondary tiny" data-scale="130">XL 130%</button>
+                  </div>
+                  <div class="muted">Tip: Use <code>Ctrl +</code>, <code>Ctrl -</code>, or <code>Ctrl 0</code> to adjust text size anytime.</div>
+
+                  <div class="setting-row" style="margin-top:2px;">
+                    <span>Table Row Density:</span>
+                    <select id="set-row-density">
+                      <option value="compact">Compact</option>
+                      <option value="normal" selected>Normal</option>
+                      <option value="relaxed">Relaxed</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <span>Color Theme:</span>
+                    <select id="set-theme">
+                      <option value="midnight" selected>Midnight Blue (Default)</option>
+                      <option value="oled">OLED Pure Black</option>
+                      <option value="slate">High Contrast Slate</option>
+                    </select>
+                  </div>
+                </div>
+
+                <!-- Card 2: Resizable Panels & Layout -->
+                <div class="settings-card">
+                  <h4>Box Sizing &amp; Layout</h4>
+                  <div class="setting-row">
+                    <span>Left / Right Width: <strong id="set-col-val">52%</strong></span>
+                    <input id="set-col-split" type="range" min="25" max="75" step="1" value="52" style="width:130px;" />
+                  </div>
+                  <div class="setting-row">
+                    <span>Recon / Intel Height: <strong id="set-row-val">60%</strong></span>
+                    <input id="set-row-split" type="range" min="20" max="82" step="1" value="60" style="width:130px;" />
+                  </div>
+                  <label class="setting-row" style="justify-content:flex-start;cursor:pointer;">
+                    <input id="set-show-intel-feed" type="checkbox" checked />
+                    <span>Show Intel Feed Panel (uncheck for full-height Recon)</span>
+                  </label>
+                  <label class="setting-row" style="justify-content:flex-start;cursor:pointer;">
+                    <input id="set-collapse-ship-meta" type="checkbox" />
+                    <span>Collapse 7d Region Ship Meta box by default</span>
+                  </label>
+                  <div class="muted">You can also drag the bottom edge of the 7d Ship Meta box to make it taller or shorter.</div>
+                </div>
+
+                <!-- Card 3: NPC/1h Color Grading Thresholds -->
+                <div class="settings-card">
+                  <h4>NPC/1h Color Thresholds</h4>
+                  <div class="muted">Adjust when Roam Finder highlights ratting systems (updates table live):</div>
+                  <div class="setting-row">
+                    <span style="color:#7ee787;font-weight:600;">Moderate (Green) &ge;</span>
+                    <input id="set-npc-green" type="number" min="10" max="5000" step="25" value="250" style="width:76px;" />
+                  </div>
+                  <div class="setting-row">
+                    <span style="color:#f0c674;font-weight:600;">Active (Amber) &ge;</span>
+                    <input id="set-npc-amber" type="number" min="50" max="10000" step="50" value="600" style="width:76px;" />
+                  </div>
+                  <div class="setting-row">
+                    <span style="color:#ff7b72;font-weight:600;">Hotspot (Red) &ge;</span>
+                    <input id="set-npc-red" type="number" min="100" max="20000" step="50" value="1000" style="width:76px;" />
+                  </div>
+                </div>
+
+                <!-- Card 4: Live Intel Feed Cutoff -->
+                <div class="settings-card">
+                  <h4>Intel Feed Freshness</h4>
+                  <div class="setting-row">
+                    <span>Hide reports older than:</span>
+                    <select id="set-intel-window">
+                      <option value="5">5 minutes</option>
+                      <option value="10">10 minutes</option>
+                      <option value="15" selected>15 minutes (Max live)</option>
+                    </select>
+                  </div>
+                  <div class="muted">
+                    Chatlogs from offline or older sessions are never replayed. Only new lines with real EVE UTC timestamps inside this window appear in the feed.
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
+        <!-- Draggable Vertical Divider (Left <-> Right) -->
+        <div id="splitter-col" class="splitter splitter-v" role="separator" aria-orientation="vertical" title="Drag to resize left &amp; right panels (double-click to reset)"></div>
+
         <!-- Right Column -->
-        <div class="right-col">
+        <div id="right-col" class="right-col">
           <!-- Right Top Pane: System/Alliance Recon, 168-Cell 7x24 Heatmap, Deep Audit & Google Sheet Export -->
           <div class="panel">
             <div class="panel-header">
               <span id="recon-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Target Recon &amp; 7&times;24 UTC Matrix</span>
               <div style="display:flex;gap:4px;flex-shrink:0;">
                 <button id="btn-toggle-alliance" class="btn secondary tiny" title="Search any Alliance directly">Alliance</button>
-                <button id="btn-deep-audit" class="btn purple tiny" disabled title="On-demand audit of up to 25 deduplicated PvP killmails for the active System OR Alliance">Deep Audit</button>
-                <button id="btn-audit-sheet" class="btn green-outline tiny" disabled title="Run/Export Deep Audit directly to your Google Sheet and open it">Audit &rarr; Sheet</button>
+                <button id="btn-deep-audit" class="btn purple tiny" disabled title="Compile Alliance QRF/Mainline Doctrines (up to 150 KMs) or run System Deep Audit (25 KMs)">Deep Audit</button>
+                <button id="btn-audit-sheet" class="btn green-outline tiny" disabled title="Export active System or Alliance Audit directly to your Google Sheet and open it">Audit &rarr; Sheet</button>
                 <button id="btn-copy-brief" class="btn secondary tiny" disabled title="Copy formatted Discord/Fleet Markdown brief">Brief</button>
                 <button id="btn-copy-csv" class="btn secondary tiny" disabled title="Copy 168-cell (7x24) CSV matrix">CSV</button>
                 <button id="btn-pin-compare" class="btn secondary tiny" disabled title="Pin system to compare A vs B">Compare</button>
@@ -993,9 +1258,10 @@
               <div id="recon-content" style="display:none;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                   <div>
-                    <strong id="rc-name" style="font-size:13.5px;color:#58a6ff;"></strong>
+                    <strong id="rc-name" style="font-size: calc(13.5px * var(--font-scale, 1));color:#58a6ff;"></strong>
                     <span id="rc-sec" class="muted" style="margin-left:3px;"></span>
                     <span id="rc-sov-pill" class="pill pill-hostile" style="margin-left:4px;"></span>
+                    <button id="btn-compile-sov-doctrines" class="btn purple tiny" style="display:none;margin-left:4px;" title="Compile this Sov alliance's QRF &amp; Mainline doctrines (up to 150 PvP killmails)">Compile Alliance Doctrines</button>
                     <span id="rc-ly-pill" class="pill pill-ok" style="display:none;margin-left:4px;"></span>
                   </div>
                   <div style="display:flex;gap:4px;align-items:center;">
@@ -1031,26 +1297,30 @@
                 <div id="rc-response-hubs" class="resp-hubs-box" style="display:none;"></div>
 
                 <div class="matrix-wrap">
-                  <div style="display:flex;justify-content:space-between;font-size:9.5px;flex-wrap:wrap;gap:4px;">
+                  <div style="display:flex;justify-content:space-between;font-size: calc(9.5px * var(--font-scale, 1));flex-wrap:wrap;gap:4px;">
                     <span id="rc-hm-source" style="color:#79c0ff;font-weight:600;">7&times;24 UTC Activity</span>
                     <span id="rc-meta-line" class="muted"></span>
                   </div>
                   <div id="rc-matrix-grid" class="matrix-grid"></div>
-                  <div id="rc-dt-note" class="muted" style="font-size:8.5px;margin-top:3px;"></div>
+                  <div id="rc-dt-note" class="muted" style="font-size: calc(8.5px * var(--font-scale, 1));margin-top:3px;"></div>
                 </div>
 
                 <div id="rc-defenders" class="muted" style="margin-top:5px;"></div>
                 <div id="rc-intel-lines" class="muted" style="margin-top:3px;color:#f0c674;"></div>
 
-                <!-- On-Demand Deep Audit Results Card -->
+                <!-- On-Demand Deep Audit & Alliance Doctrine Compiler Card -->
                 <div id="audit-card" class="audit-card">
-                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                     <strong id="audit-header" style="color:#d2a8ff;">DEEP AUDIT</strong>
-                    <span id="audit-conf-pill" class="pill pill-purple"></span>
+                    <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+                      <button id="btn-recompile-audit" class="btn secondary tiny" style="display:none;" title="Bypass 6h cache and recompile fresh killmails from zKillboard + ESI">Recompile</button>
+                      <span id="audit-conf-pill" class="pill pill-purple"></span>
+                    </div>
                   </div>
                   <div id="audit-span" class="muted" style="margin-top:2px;"></div>
                   <div id="sheet-status-bar" class="sheet-status-bar"></div>
                   <div id="audit-metrics" class="audit-grid"></div>
+                  <div id="audit-doctrines" class="doctrine-comps-wrap"></div>
                   <div id="audit-breakdowns" class="audit-cols"></div>
                   <div id="audit-notes" class="muted" style="margin-top:6px;"></div>
                 </div>
@@ -1064,15 +1334,18 @@
             </div>
           </div>
 
+          <!-- Draggable Horizontal Divider (Recon <-> Intel Feed) -->
+          <div id="splitter-row" class="splitter splitter-h" role="separator" aria-orientation="horizontal" title="Drag to resize Recon &amp; Intel Feed (double-click to reset)"></div>
+
           <!-- Right Bottom Pane: Filtered Fleet + Alliance Intel Feed -->
-          <div class="panel">
+          <div id="panel-intel-feed" class="panel">
             <div class="panel-header">
               <span>Fleet &amp; Alliance Intel Feed</span>
               <div style="display:flex;gap:4px;align-items:center;">
-                <label style="font-size:10px;font-weight:400;color:#c9d1d9;cursor:pointer;">
+                <label style="font-size: calc(10px * var(--font-scale, 1));font-weight:400;color:#c9d1d9;cursor:pointer;">
                   <input id="chk-home-only" type="checkbox" /> Home Only
                 </label>
-                <label style="font-size:10px;font-weight:400;color:#8b949e;cursor:pointer;">
+                <label style="font-size: calc(10px * var(--font-scale, 1));font-weight:400;color:#8b949e;cursor:pointer;">
                   <input id="chk-show-junk" type="checkbox" /> Junk
                 </label>
                 <button id="btn-sim-intel" class="btn secondary tiny" title="Inject sample Fleet &amp; Alliance intel lines">Test</button>
@@ -1102,7 +1375,7 @@
                 <input id="cfg-chan-prefixes" type="text" placeholder="e.g. Intel, Delve, Imperium, Catch" style="width:100%;" />
               </div>
               <div id="discovered-chans" class="chan-chips"></div>
-              <div id="watched-files-line" class="muted" style="margin-top:3px;font-size:9px;"></div>
+              <div id="watched-files-line" class="muted" style="margin-top:3px;font-size: calc(9px * var(--font-scale, 1));"></div>
             </div>
 
             <div class="panel-body">

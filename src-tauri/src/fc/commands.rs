@@ -23,9 +23,9 @@ use super::logs::{CombatLogEvent, LogWatcherStatus};
 use super::parser::{ClipboardPayload, DScanEntry, FleetCompMember};
 use super::scoring::TacticalSnapshot;
 use super::scouting::{
-    AllianceReconReport, DeepAuditReport, EssQuadrantInfo, EveScoutWormhole, NameCount,
-    RegionShipMetaReport, RouteAheadResult, RouteHopRow, ScoutSystemRow, SystemReconReport,
-    UniverseActivityCache,
+    AllianceReconReport, DeepAuditReport, DeltaStatusView, EssQuadrantInfo, EveScoutWormhole,
+    NameCount, RegionShipMetaReport, RouteAheadResult, RouteHopRow, ScoutSystemRow,
+    SystemReconReport, UniverseActivityCache,
 };
 
 static CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
@@ -520,14 +520,15 @@ pub async fn get_intel_feed(
         cur_id
     };
 
-    let mut feed: Vec<IntelChatReport> = state
-        .intel_feed
-        .lock()
-        .map(|f| f.clone())
-        .unwrap_or_default();
+    let mut feed: Vec<IntelChatReport> = if let Ok(mut guard) = state.intel_feed.lock() {
+        guard.retain(|r| r.timestamp_epoch >= cutoff);
+        guard.clone()
+    } else {
+        Vec::new()
+    };
 
     feed.retain(|r| r.timestamp_epoch >= cutoff && (include_junk || !r.is_junk));
-    feed.reverse(); // Newest first
+    feed.sort_by(|a, b| b.timestamp_epoch.cmp(&a.timestamp_epoch)); // Newest first by real EVE timestamp
     feed.truncate(80);
 
     // Enrich top 25 non-junk reports that mention a solar system with cached jump distances
@@ -588,34 +589,50 @@ pub fn simulate_intel_chat(app: tauri::AppHandle, state: State<FcState>) -> Resu
         .map(|s| s.clone())
         .unwrap_or_default();
 
+    let now = now_epoch();
+    let ts_now = intel_chat::format_eve_chat_timestamp_utc(now);
+    let ts_1m = intel_chat::format_eve_chat_timestamp_utc(now - 45);
+    let ts_2m = intel_chat::format_eve_chat_timestamp_utc(now - 90);
+    let ts_3m = intel_chat::format_eve_chat_timestamp_utc(now - 140);
+    let ts_4m = intel_chat::format_eve_chat_timestamp_utc(now - 200);
+
     let samples = [
         (
             "Alliance Intel",
             "ALLIANCE",
             format!(
-                "[ 2026.12.05 19:40:00 ] ScoutOne > {} 4x Loki + Sabre + Huginn spiking local, bubble on gate",
-                sample_home
+                "[ {} ] ScoutOne > {} 4x Loki + Sabre + Huginn spiking local, bubble on gate",
+                ts_4m, sample_home
             ),
         ),
         (
             "Alliance Intel",
             "ALLIANCE",
-            "[ 2026.12.05 19:41:10 ] HomeDefense > ZXB-VC hostiles robbing ESS main bank, 2x Vagabond + Scythe".to_string(),
+            format!(
+                "[ {} ] HomeDefense > ZXB-VC hostiles robbing ESS main bank, 2x Vagabond + Scythe",
+                ts_3m
+            ),
         ),
         (
             "Fleet",
             "FLEET",
-            "[ 2026.12.05 19:42:05 ] LinePilot > o7".to_string(),
+            format!("[ {} ] LinePilot > o7", ts_2m),
         ),
         (
             "Fleet",
             "FLEET",
-            "[ 2026.12.05 19:42:40 ] ForwardScout > GE-8JV clr nv, next gate clean".to_string(),
+            format!(
+                "[ {} ] ForwardScout > GE-8JV clr nv, next gate clean",
+                ts_1m
+            ),
         ),
         (
             "Alliance Intel",
             "ALLIANCE",
-            "[ 2026.12.05 19:43:15 ] CynoWatch > 1DQ1-A Arazu spotted on dscan, possible cyno / blops".to_string(),
+            format!(
+                "[ {} ] CynoWatch > 1DQ1-A Arazu spotted on dscan, possible cyno / blops",
+                ts_now
+            ),
         ),
     ];
 
@@ -1292,10 +1309,123 @@ pub async fn run_system_deep_audit(
 }
 
 #[tauri::command]
+pub fn get_npc_delta_status(state: State<FcState>) -> DeltaStatusView {
+    let now = now_epoch();
+    let snapshots_collected = state
+        .conn
+        .lock()
+        .ok()
+        .map(|c| db::count_recent_npc_snapshots(&c, now))
+        .unwrap_or(0);
+    let next_rollover_epoch = state
+        .universe_activity
+        .lock()
+        .map(|u| u.kills_expires_epoch)
+        .unwrap_or(0);
+    let seconds_until_rollover = if next_rollover_epoch > now {
+        next_rollover_epoch - now
+    } else {
+        0
+    };
+    let ready = snapshots_collected >= 2;
+    let status_text = if ready {
+        format!("Delta: Live ({} local hourly snapshots)", snapshots_collected)
+    } else if snapshots_collected == 1 {
+        if seconds_until_rollover > 0 {
+            let mins = ((seconds_until_rollover + 59) / 60).max(1);
+            format!("Delta: Warming up (1/2) — live in ~{}m", mins)
+        } else {
+            "Delta: Warming up (1/2) — waiting on next ESI hour".to_string()
+        }
+    } else {
+        "Delta: Collecting first local snapshot...".to_string()
+    };
+
+    DeltaStatusView {
+        snapshots_collected,
+        ready,
+        next_rollover_epoch,
+        seconds_until_rollover,
+        status_text,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllianceAuditProgressPayload {
+    pub alliance_id: i64,
+    pub label: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[tauri::command]
 pub async fn run_alliance_deep_audit(
+    app: tauri::AppHandle,
+    state: State<'_, FcState>,
     alliance_query: String,
+    force_refresh: Option<bool>,
 ) -> Result<DeepAuditReport, String> {
-    scouting::run_alliance_deep_audit(&alliance_query).await
+    let (alliance_id, alliance_name, ticker) =
+        scouting::resolve_alliance_identity(&alliance_query).await?;
+    let label = if ticker.is_empty() {
+        alliance_name.clone()
+    } else {
+        format!("{} [{}]", alliance_name, ticker)
+    };
+
+    let now = now_epoch();
+    let bypass_cache = force_refresh.unwrap_or(false);
+
+    // 1. Check 6-hour local SQLite cache first
+    if !bypass_cache {
+        let cached_json = state
+            .conn
+            .lock()
+            .ok()
+            .and_then(|c| db::get_cached_alliance_audit(&c, alliance_id, now, 6 * 3600));
+        if let Some(raw) = cached_json {
+            if let Ok(mut rep) = serde_json::from_str::<DeepAuditReport>(&raw) {
+                rep.cached_from_db = true;
+                return Ok(rep);
+            }
+        }
+    }
+
+    // 2. Compile up to 150 PvP killmails with live progress events
+    let app_clone = app.clone();
+    let label_clone = label.clone();
+    let report = scouting::run_alliance_deep_audit_with_progress(
+        alliance_id,
+        &alliance_name,
+        &ticker,
+        move |done, total| {
+            let _ = app_clone.emit(
+                "alliance-audit-progress",
+                AllianceAuditProgressPayload {
+                    alliance_id,
+                    label: label_clone.clone(),
+                    done,
+                    total,
+                },
+            );
+        },
+    )
+    .await?;
+
+    // 3. Persist compiled doctrine audit in fc_intel.db for 6 hours
+    if let Ok(json_str) = serde_json::to_string(&report) {
+        if let Ok(conn) = state.conn.lock() {
+            let _ = db::upsert_cached_alliance_audit(
+                &conn,
+                alliance_id,
+                &alliance_name,
+                &json_str,
+                now_epoch(),
+            );
+        }
+    }
+
+    Ok(report)
 }
 
 #[tauri::command]
@@ -1418,7 +1548,7 @@ pub async fn test_google_sheet_bridge(
 pub async fn export_deep_audit_to_sheet(
     state: State<'_, FcState>,
     system_name: String,
-    recon: SystemReconReport,
+    recon: serde_json::Value,
     audit: DeepAuditReport,
     open_in_browser: Option<bool>,
 ) -> Result<SheetExportResult, String> {

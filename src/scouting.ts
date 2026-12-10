@@ -286,6 +286,29 @@ interface RegionShipMetaReport {
   alliances: AllianceShipMeta[];
 }
 
+interface DeltaStatusView {
+  snapshots_collected: number;
+  ready: boolean;
+  next_rollover_epoch: number;
+  seconds_until_rollover: number;
+  status_text: string;
+}
+
+interface DoctrineCompRow {
+  label: string;
+  tier: string;
+  engagements: number;
+  avg_alliance_pilots: number;
+  top_hulls: NameCount[];
+}
+
+interface AllianceAuditProgressPayload {
+  alliance_id: number;
+  label: string;
+  done: number;
+  total: number;
+}
+
 interface DeepAuditReport {
   audit_scope?: string;
   system_id: number;
@@ -312,6 +335,14 @@ interface DeepAuditReport {
   limitations: string[];
   scout_checklist: string[];
   killmails: AuditedKillmailRow[];
+  alliance_kills_count?: number;
+  alliance_losses_count?: number;
+  qrf_hulls?: NameCount[];
+  mainline_hulls?: NameCount[];
+  krab_loss_hulls?: NameCount[];
+  doctrine_comps?: DoctrineCompRow[];
+  active_hotspots?: NameCount[];
+  cached_from_db?: boolean;
 }
 
 interface EveScoutWormhole {
@@ -364,6 +395,35 @@ interface SheetExportResult {
   message: string;
 }
 
+interface UiPrefs {
+  fontScalePct: number;
+  rowDensity: "compact" | "normal" | "relaxed";
+  theme: "midnight" | "oled" | "slate";
+  leftColPct: number;
+  reconRowPct: number;
+  showIntelFeed: boolean;
+  collapseShipMetaDefault: boolean;
+  npcGreen: number;
+  npcAmber: number;
+  npcRed: number;
+  intelMaxMinutes: number;
+}
+
+const DEFAULT_UI_PREFS: UiPrefs = {
+  fontScalePct: 100,
+  rowDensity: "normal",
+  theme: "midnight",
+  leftColPct: 52,
+  reconRowPct: 60,
+  showIntelFeed: true,
+  collapseShipMetaDefault: false,
+  npcGreen: 250,
+  npcAmber: 600,
+  npcRed: 1000,
+  intelMaxMinutes: 15,
+};
+const UI_PREFS_STORAGE_KEY = "eve_scouting_ui_prefs_v1";
+
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 // DOM Refs — Top Bar
@@ -413,12 +473,37 @@ const leftTabRoute = document.getElementById("left-tab-route")!;
 const leftTabObs = document.getElementById("left-tab-obs")!;
 const leftTabHubs = document.getElementById("left-tab-hubs")!;
 const leftTabWh = document.getElementById("left-tab-wh")!;
+const leftTabSettings = document.getElementById("left-tab-settings")!;
+const deltaStatusPill = document.getElementById("delta-status-pill")!;
 const leftStatus = document.getElementById("left-status")!;
 const paneFinder = document.getElementById("pane-finder")!;
 const paneRoute = document.getElementById("pane-route")!;
 const paneObs = document.getElementById("pane-obs")!;
 const paneHubs = document.getElementById("pane-hubs")!;
 const paneWh = document.getElementById("pane-wh")!;
+const paneSettings = document.getElementById("pane-settings")!;
+
+// Resizable Splitters & Settings Controls
+const workspaceEl = document.getElementById("workspace")!;
+const rightColEl = document.getElementById("right-col")!;
+const splitterCol = document.getElementById("splitter-col")!;
+const splitterRow = document.getElementById("splitter-row")!;
+const setFontScale = document.getElementById("set-font-scale") as HTMLInputElement;
+const setFontVal = document.getElementById("set-font-val")!;
+const fontPresetsEl = document.getElementById("font-presets")!;
+const setRowDensity = document.getElementById("set-row-density") as HTMLSelectElement;
+const setTheme = document.getElementById("set-theme") as HTMLSelectElement;
+const setColSplit = document.getElementById("set-col-split") as HTMLInputElement;
+const setColVal = document.getElementById("set-col-val")!;
+const setRowSplit = document.getElementById("set-row-split") as HTMLInputElement;
+const setRowVal = document.getElementById("set-row-val")!;
+const setShowIntelFeed = document.getElementById("set-show-intel-feed") as HTMLInputElement;
+const setCollapseShipMeta = document.getElementById("set-collapse-ship-meta") as HTMLInputElement;
+const setNpcGreen = document.getElementById("set-npc-green") as HTMLInputElement;
+const setNpcAmber = document.getElementById("set-npc-amber") as HTMLInputElement;
+const setNpcRed = document.getElementById("set-npc-red") as HTMLInputElement;
+const setIntelWindow = document.getElementById("set-intel-window") as HTMLSelectElement;
+const btnResetUiSettings = document.getElementById("btn-reset-ui-settings") as HTMLButtonElement;
 
 const hubsStatus = document.getElementById("hubs-status")!;
 const btnSyncHubs = document.getElementById("btn-sync-hubs") as HTMLButtonElement;
@@ -478,6 +563,7 @@ const reconContent = document.getElementById("recon-content")!;
 const rcName = document.getElementById("rc-name")!;
 const rcSec = document.getElementById("rc-sec")!;
 const rcSovPill = document.getElementById("rc-sov-pill")!;
+const btnCompileSovDoctrines = document.getElementById("btn-compile-sov-doctrines") as HTMLButtonElement;
 const rcLyPill = document.getElementById("rc-ly-pill")!;
 const rcConfPill = document.getElementById("rc-conf-pill")!;
 const rcTzPill = document.getElementById("rc-tz-pill")!;
@@ -507,7 +593,9 @@ const auditHeader = document.getElementById("audit-header")!;
 const auditConfPill = document.getElementById("audit-conf-pill")!;
 const auditSpan = document.getElementById("audit-span")!;
 const sheetStatusBar = document.getElementById("sheet-status-bar")!;
+const btnRecompileAudit = document.getElementById("btn-recompile-audit") as HTMLButtonElement;
 const auditMetrics = document.getElementById("audit-metrics")!;
+const auditDoctrines = document.getElementById("audit-doctrines")!;
 const auditBreakdowns = document.getElementById("audit-breakdowns")!;
 const auditNotes = document.getElementById("audit-notes")!;
 
@@ -544,6 +632,8 @@ let lastFeedRefresh = 0;
 let lastRouteDestination = "";
 let shipMetaCollapsed = false;
 let lastShipMetaRegionId = 0;
+let lastFinderRows: ScoutSystemRow[] = [];
+let uiPrefs: UiPrefs = { ...DEFAULT_UI_PREFS };
 
 
 let integConfig: IntegrationsConfig = {
@@ -588,6 +678,19 @@ function getStagingParams(): { stagingSystemName: string | null; jumpRangeLy: nu
   };
 }
 
+async function refreshDeltaStatus() {
+  try {
+    const st = await invoke<DeltaStatusView>("get_npc_delta_status");
+    deltaStatusPill.textContent = st.status_text;
+    deltaStatusPill.classList.toggle("live", st.ready);
+    deltaStatusPill.title = st.ready
+      ? `Local SQLite tray poller has ${st.snapshots_collected} hourly snapshots ready across all regions.`
+      : "ESI only provides the current 1-hour NPC kills bucket. The local tray poller records hourly snapshots automatically — once 2 buckets exist, deltas appear for every region.";
+  } catch {
+    // ignore
+  }
+}
+
 function updateUtcClock() {
   const d = new Date();
   const hh = String(d.getUTCHours()).padStart(2, "0");
@@ -612,18 +715,20 @@ function renderShortcutPill(summary: ShortcutSyncSummary) {
       : "No active wormhole shortcuts synced yet. Click Sync Chains or Integrations.";
 }
 
-function switchLeftTab(which: "finder" | "route" | "obs" | "hubs" | "wh") {
+function switchLeftTab(which: "finder" | "route" | "obs" | "hubs" | "wh" | "settings") {
   leftTabFinder.classList.toggle("active", which === "finder");
   leftTabRoute.classList.toggle("active", which === "route");
   leftTabObs.classList.toggle("active", which === "obs");
   leftTabHubs.classList.toggle("active", which === "hubs");
   leftTabWh.classList.toggle("active", which === "wh");
+  leftTabSettings.classList.toggle("active", which === "settings");
 
   paneFinder.style.display = which === "finder" ? "block" : "none";
   paneRoute.style.display = which === "route" ? "block" : "none";
   paneObs.style.display = which === "obs" ? "block" : "none";
   paneHubs.style.display = which === "hubs" ? "block" : "none";
   paneWh.style.display = which === "wh" ? "block" : "none";
+  paneSettings.style.display = which === "settings" ? "block" : "none";
 
   if (which === "obs") void refreshScoutObservations();
   if (which === "hubs") void refreshRecordedHubs();
@@ -634,6 +739,257 @@ leftTabRoute.addEventListener("click", () => switchLeftTab("route"));
 leftTabObs.addEventListener("click", () => switchLeftTab("obs"));
 leftTabHubs.addEventListener("click", () => switchLeftTab("hubs"));
 leftTabWh.addEventListener("click", () => switchLeftTab("wh"));
+leftTabSettings.addEventListener("click", () => switchLeftTab("settings"));
+
+// --- UI Settings Persistence & Draggable Splitters ---
+function loadUiPrefs(): UiPrefs {
+  try {
+    const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_UI_PREFS };
+    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
+    return {
+      fontScalePct: Math.min(140, Math.max(85, Number(parsed.fontScalePct) || 100)),
+      rowDensity:
+        parsed.rowDensity === "compact" || parsed.rowDensity === "relaxed"
+          ? parsed.rowDensity
+          : "normal",
+      theme:
+        parsed.theme === "oled" || parsed.theme === "slate" ? parsed.theme : "midnight",
+      leftColPct: Math.min(75, Math.max(25, Number(parsed.leftColPct) || 52)),
+      reconRowPct: Math.min(82, Math.max(20, Number(parsed.reconRowPct) || 60)),
+      showIntelFeed: parsed.showIntelFeed !== false,
+      collapseShipMetaDefault: parsed.collapseShipMetaDefault === true,
+      npcGreen: Math.max(10, Number(parsed.npcGreen) || 250),
+      npcAmber: Math.max(50, Number(parsed.npcAmber) || 600),
+      npcRed: Math.max(100, Number(parsed.npcRed) || 1000),
+      intelMaxMinutes: [5, 10, 15].includes(Number(parsed.intelMaxMinutes))
+        ? Number(parsed.intelMaxMinutes)
+        : 15,
+    };
+  } catch {
+    return { ...DEFAULT_UI_PREFS };
+  }
+}
+
+function saveUiPrefs() {
+  try {
+    localStorage.setItem(UI_PREFS_STORAGE_KEY, JSON.stringify(uiPrefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function applyUiPrefs(rerenderTable = false) {
+  const root = document.documentElement;
+  root.style.setProperty("--font-scale", String(uiPrefs.fontScalePct / 100));
+  const rowPad =
+    uiPrefs.rowDensity === "compact"
+      ? "2px"
+      : uiPrefs.rowDensity === "relaxed"
+      ? "6px"
+      : "4px";
+  root.style.setProperty("--row-pad", rowPad);
+  root.style.setProperty("--left-col-pct", `${uiPrefs.leftColPct}%`);
+  root.style.setProperty("--recon-row-pct", `${uiPrefs.reconRowPct}%`);
+
+  if (uiPrefs.theme === "midnight") {
+    document.body.removeAttribute("data-theme");
+  } else {
+    document.body.setAttribute("data-theme", uiPrefs.theme);
+  }
+  rightColEl.classList.toggle("feed-hidden", !uiPrefs.showIntelFeed);
+
+  // Sync Settings UI inputs
+  setFontScale.value = String(uiPrefs.fontScalePct);
+  setFontVal.textContent = `${uiPrefs.fontScalePct}%`;
+  fontPresetsEl.querySelectorAll("button[data-scale]").forEach((btn) => {
+    const sc = Number((btn as HTMLElement).dataset.scale);
+    btn.classList.toggle("active-preset", sc === uiPrefs.fontScalePct);
+  });
+  setRowDensity.value = uiPrefs.rowDensity;
+  setTheme.value = uiPrefs.theme;
+  setColSplit.value = String(Math.round(uiPrefs.leftColPct));
+  setColVal.textContent = `${Math.round(uiPrefs.leftColPct)}%`;
+  setRowSplit.value = String(Math.round(uiPrefs.reconRowPct));
+  setRowVal.textContent = `${Math.round(uiPrefs.reconRowPct)}%`;
+  setShowIntelFeed.checked = uiPrefs.showIntelFeed;
+  setCollapseShipMeta.checked = uiPrefs.collapseShipMetaDefault;
+  setNpcGreen.value = String(uiPrefs.npcGreen);
+  setNpcAmber.value = String(uiPrefs.npcAmber);
+  setNpcRed.value = String(uiPrefs.npcRed);
+  setIntelWindow.value = String(uiPrefs.intelMaxMinutes);
+
+  if (rerenderTable && lastFinderRows.length > 0) {
+    renderFinderTable(lastFinderRows);
+  }
+}
+
+function wireResizableSplitters() {
+  // 1. Vertical splitter (Left Pane <-> Right Column)
+  let draggingCol = false;
+  splitterCol.addEventListener("pointerdown", (e) => {
+    draggingCol = true;
+    splitterCol.setPointerCapture(e.pointerId);
+    splitterCol.classList.add("dragging");
+    document.body.classList.add("resizing-v");
+    e.preventDefault();
+  });
+  splitterCol.addEventListener("pointermove", (e) => {
+    if (!draggingCol) return;
+    const rect = workspaceEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
+    uiPrefs.leftColPct = Math.round(Math.min(75, Math.max(25, rawPct)) * 10) / 10;
+    applyUiPrefs(false);
+  });
+  const endColDrag = (e: PointerEvent) => {
+    if (!draggingCol) return;
+    draggingCol = false;
+    if (splitterCol.hasPointerCapture(e.pointerId)) {
+      splitterCol.releasePointerCapture(e.pointerId);
+    }
+    splitterCol.classList.remove("dragging");
+    document.body.classList.remove("resizing-v");
+    saveUiPrefs();
+  };
+  splitterCol.addEventListener("pointerup", endColDrag);
+  splitterCol.addEventListener("pointercancel", endColDrag);
+  splitterCol.addEventListener("dblclick", () => {
+    uiPrefs.leftColPct = DEFAULT_UI_PREFS.leftColPct;
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+
+  // 2. Horizontal splitter (Recon <-> Intel Feed)
+  let draggingRow = false;
+  splitterRow.addEventListener("pointerdown", (e) => {
+    draggingRow = true;
+    splitterRow.setPointerCapture(e.pointerId);
+    splitterRow.classList.add("dragging");
+    document.body.classList.add("resizing-h");
+    e.preventDefault();
+  });
+  splitterRow.addEventListener("pointermove", (e) => {
+    if (!draggingRow) return;
+    const rect = rightColEl.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const rawPct = ((e.clientY - rect.top) / rect.height) * 100;
+    uiPrefs.reconRowPct = Math.round(Math.min(82, Math.max(20, rawPct)) * 10) / 10;
+    applyUiPrefs(false);
+  });
+  const endRowDrag = (e: PointerEvent) => {
+    if (!draggingRow) return;
+    draggingRow = false;
+    if (splitterRow.hasPointerCapture(e.pointerId)) {
+      splitterRow.releasePointerCapture(e.pointerId);
+    }
+    splitterRow.classList.remove("dragging");
+    document.body.classList.remove("resizing-h");
+    saveUiPrefs();
+  };
+  splitterRow.addEventListener("pointerup", endRowDrag);
+  splitterRow.addEventListener("pointercancel", endRowDrag);
+  splitterRow.addEventListener("dblclick", () => {
+    uiPrefs.reconRowPct = DEFAULT_UI_PREFS.reconRowPct;
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+}
+
+function wireSettingsControls() {
+  setFontScale.addEventListener("input", () => {
+    uiPrefs.fontScalePct = Number(setFontScale.value) || 100;
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+  fontPresetsEl.querySelectorAll("button[data-scale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      uiPrefs.fontScalePct = Number((btn as HTMLElement).dataset.scale) || 100;
+      applyUiPrefs(false);
+      saveUiPrefs();
+    });
+  });
+  setRowDensity.addEventListener("change", () => {
+    uiPrefs.rowDensity = setRowDensity.value as UiPrefs["rowDensity"];
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+  setTheme.addEventListener("change", () => {
+    uiPrefs.theme = setTheme.value as UiPrefs["theme"];
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+  setColSplit.addEventListener("input", () => {
+    uiPrefs.leftColPct = Number(setColSplit.value) || 52;
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+  setRowSplit.addEventListener("input", () => {
+    uiPrefs.reconRowPct = Number(setRowSplit.value) || 60;
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+  setShowIntelFeed.addEventListener("change", () => {
+    uiPrefs.showIntelFeed = setShowIntelFeed.checked;
+    applyUiPrefs(false);
+    saveUiPrefs();
+  });
+  setCollapseShipMeta.addEventListener("change", () => {
+    uiPrefs.collapseShipMetaDefault = setCollapseShipMeta.checked;
+    shipMetaCollapsed = uiPrefs.collapseShipMetaDefault;
+    shipMetaBody.style.display = shipMetaCollapsed ? "none" : "flex";
+    btnToggleShipMeta.textContent = shipMetaCollapsed ? "Show" : "Hide";
+    saveUiPrefs();
+  });
+
+  const onThresholdChange = () => {
+    uiPrefs.npcGreen = Math.max(10, Number(setNpcGreen.value) || 250);
+    uiPrefs.npcAmber = Math.max(uiPrefs.npcGreen + 10, Number(setNpcAmber.value) || 600);
+    uiPrefs.npcRed = Math.max(uiPrefs.npcAmber + 10, Number(setNpcRed.value) || 1000);
+    applyUiPrefs(true);
+    saveUiPrefs();
+  };
+  setNpcGreen.addEventListener("change", onThresholdChange);
+  setNpcAmber.addEventListener("change", onThresholdChange);
+  setNpcRed.addEventListener("change", onThresholdChange);
+
+  setIntelWindow.addEventListener("change", () => {
+    uiPrefs.intelMaxMinutes = Number(setIntelWindow.value) || 15;
+    saveUiPrefs();
+    void refreshIntelFeed();
+  });
+
+  btnResetUiSettings.addEventListener("click", () => {
+    uiPrefs = { ...DEFAULT_UI_PREFS };
+    shipMetaCollapsed = uiPrefs.collapseShipMetaDefault;
+    shipMetaBody.style.display = shipMetaCollapsed ? "none" : "flex";
+    btnToggleShipMeta.textContent = shipMetaCollapsed ? "Show" : "Hide";
+    applyUiPrefs(true);
+    saveUiPrefs();
+    void refreshIntelFeed();
+  });
+
+  // Keyboard zoom shortcuts (Ctrl +/-/0) adjust crisp CSS text scale instead of blurry browser zoom
+  window.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    if (e.key === "=" || e.key === "+") {
+      e.preventDefault();
+      uiPrefs.fontScalePct = Math.min(140, uiPrefs.fontScalePct + 5);
+      applyUiPrefs(false);
+      saveUiPrefs();
+    } else if (e.key === "-") {
+      e.preventDefault();
+      uiPrefs.fontScalePct = Math.max(85, uiPrefs.fontScalePct - 5);
+      applyUiPrefs(false);
+      saveUiPrefs();
+    } else if (e.key === "0") {
+      e.preventDefault();
+      uiPrefs.fontScalePct = 100;
+      applyUiPrefs(false);
+      saveUiPrefs();
+    }
+  });
+}
 
 // --- 0. Integrations (Google Sheets Bridge + Nexum + EVE Metro) ---
 async function loadIntegrationsConfig() {
@@ -938,7 +1294,7 @@ function renderRegionShipMeta(meta: RegionShipMetaReport) {
       <strong style="color:#58a6ff;white-space:nowrap;">Region (${esc(meta.region_name)}):</strong>
       ${fmtChips(meta.region_top_ships_7d, false)}
     </div>
-    <span class="muted" style="font-size:8.5px;white-space:nowrap;">${esc(meta.retrieved_utc.split(" ")[1] || "")} UTC</span>
+    <span class="muted" style="font-size:calc(8.5px * var(--font-scale, 1));white-space:nowrap;">${esc(meta.retrieved_utc.split(" ")[1] || "")} UTC</span>
   `;
   shipMetaBody.appendChild(regRow);
 
@@ -965,7 +1321,7 @@ function renderRegionShipMeta(meta: RegionShipMetaReport) {
       </div>
       <div style="display:flex;gap:3px;flex-shrink:0;">
         <button class="btn secondary tiny btn-ally-dossier" title="Open 7x24 UTC Alliance Dossier">Dossier</button>
-        <button class="btn purple tiny btn-ally-audit" title="Run Alliance-Only Deep Audit (latest 25 deduplicated PvP killmails)">Deep Audit</button>
+        <button class="btn purple tiny btn-ally-audit" title="Compile Alliance QRF &amp; Mainline Doctrines (up to 150 PvP killmails, cached 6h)">Compile Doctrines</button>
       </div>
     `;
 
@@ -1010,6 +1366,7 @@ async function runRegionScan(forceRefresh = false) {
     renderFinderTable(rows);
     leftStatus.textContent = `${rows.length} systems ranked (${scoutMode.value.toUpperCase()})`;
     void loadRegionShipMeta(regionId, forceRefresh);
+    void refreshDeltaStatus();
   } catch (err) {
     leftStatus.textContent = `Scan error: ${String(err)}`;
   } finally {
@@ -1019,9 +1376,9 @@ async function runRegionScan(forceRefresh = false) {
 
 function npcColorStyle(npc: number, isBlue: boolean): string {
   if (isBlue) return "color:#79c0ff;font-weight:600;";
-  if (npc >= 120) return "color:#ff7b72;font-weight:700;";
-  if (npc >= 45) return "color:#f0c674;font-weight:700;";
-  if (npc >= 15) return "color:#7ee787;font-weight:600;";
+  if (npc >= uiPrefs.npcRed) return "color:#ff7b72;font-weight:700;";
+  if (npc >= uiPrefs.npcAmber) return "color:#f0c674;font-weight:700;";
+  if (npc >= uiPrefs.npcGreen) return "color:#7ee787;font-weight:600;";
   return "color:#8b949e;font-weight:500;";
 }
 
@@ -1047,7 +1404,7 @@ function formatNpcDelta(row: ScoutSystemRow): { label: string; style: string; ti
     };
   }
   if (diff < 0) {
-    const heavyDrop = Math.abs(diff) >= 40;
+    const heavyDrop = Math.abs(diff) >= 150;
     return {
       label: `${diff}`,
       style: heavyDrop ? "color:#ff7b72;font-weight:700;" : "color:#e3b341;font-weight:600;",
@@ -1112,6 +1469,7 @@ function fmtIskM(millions: number): string {
 }
 
 function renderFinderTable(rows: ScoutSystemRow[]) {
+  lastFinderRows = rows;
   finderTbody.innerHTML = "";
   if (rows.length === 0) {
     finderTbody.innerHTML = `<tr><td colspan="11" class="muted" style="padding:16px;text-align:center;">
@@ -1152,7 +1510,7 @@ function renderFinderTable(rows: ScoutSystemRow[]) {
     const extraBadges: string[] = [];
     if (r.intel_count > 0) {
       extraBadges.push(
-        `<span style="font-size:8.5px;color:#ff7b72;font-weight:700;">⚠ ${r.intel_count} ${esc(
+        `<span style="font-size:calc(8.5px * var(--font-scale, 1));color:#ff7b72;font-weight:700;">⚠ ${r.intel_count} ${esc(
           r.intel_note
         )}</span>`
       );
@@ -1160,7 +1518,7 @@ function renderFinderTable(rows: ScoutSystemRow[]) {
     if (r.scout_reserve_m !== null && r.scout_reserve_m > 0) {
       const stale = (r.scout_age_hours ?? 99) > 6;
       extraBadges.push(
-        `<span style="font-size:8.5px;color:${stale ? "#8b949e" : "#3fb950"};font-weight:700;">ESS ${fmtIskM(
+        `<span style="font-size:calc(8.5px * var(--font-scale, 1));color:${stale ? "#8b949e" : "#3fb950"};font-weight:700;">ESS ${fmtIskM(
           r.scout_reserve_m
         )} (${r.scout_age_hours}h)</span>`
       );
@@ -1174,7 +1532,7 @@ function renderFinderTable(rows: ScoutSystemRow[]) {
       <td>${sovBadge}</td>
       <td>${jumpsHtml}</td>
       <td>${lyHtml}</td>
-      <td style="${npcColorStyle(r.npc_kills_1h, r.is_blue_sov)}" title="Hourly NPC kills (120+ red / 45+ amber / 15+ green)">${r.npc_kills_1h}</td>
+      <td style="${npcColorStyle(r.npc_kills_1h, r.is_blue_sov)}" title="Hourly NPC kills (${uiPrefs.npcRed}+ red / ${uiPrefs.npcAmber}+ amber / ${uiPrefs.npcGreen}+ green — adjustable in Settings)">${r.npc_kills_1h}</td>
       ${(() => {
         const d = formatNpcDelta(r);
         return `<td style="${d.style}" title="${esc(d.title)}">${esc(d.label)}</td>`;
@@ -1270,21 +1628,21 @@ async function runRouteAhead(destName: string) {
       const notesParts: string[] = [];
       if (h.shortcut_detail) {
         notesParts.push(
-          `<div style="color:#d2a8ff;font-size:9.5px;font-family:Consolas,monospace;">${esc(
+          `<div style="color:#d2a8ff;font-size:calc(9.5px * var(--font-scale, 1));font-family:Consolas,monospace;">${esc(
             h.shortcut_detail
           )}</div>`
         );
       }
       if (h.hub_proximity_warning) {
         notesParts.push(
-          `<div style="color:#f0c674;font-size:9.5px;font-weight:700;">${esc(
+          `<div style="color:#f0c674;font-size:calc(9.5px * var(--font-scale, 1));font-weight:700;">${esc(
             h.hub_proximity_warning
           )}</div>`
         );
       }
       for (const a of h.intel_alerts) {
         notesParts.push(
-          `<div style="color:#ff7b72;font-size:9.5px;font-weight:600;">⚠ ${esc(a)}</div>`
+          `<div style="color:#ff7b72;font-size:calc(9.5px * var(--font-scale, 1));font-weight:600;">⚠ ${esc(a)}</div>`
         );
       }
 
@@ -1347,7 +1705,7 @@ async function refreshScoutObservations() {
       tr.className = "clickable";
       tr.innerHTML = `
         <td class="muted" style="white-space:nowrap;">${timeStr}</td>
-        <td><strong>${esc(o.system_name)}</strong><div class="muted" style="font-size:8.5px;">${esc(
+        <td><strong>${esc(o.system_name)}</strong><div class="muted" style="font-size:calc(8.5px * var(--font-scale, 1));">${esc(
         o.region_name
       )}</div></td>
         <td style="color:#3fb950;font-weight:700;">${o.reserve_isk_m > 0 ? fmtIskM(o.reserve_isk_m) : "—"}</td>
@@ -1440,14 +1798,14 @@ function renderHubsTable(list: RecordedHub[]) {
         : "pill-cold";
 
     tr.innerHTML = `
-      <td><strong>${esc(h.system_name)}</strong><div class="muted" style="font-size:8.5px;">${esc(
+      <td><strong>${esc(h.system_name)}</strong><div class="muted" style="font-size:calc(8.5px * var(--font-scale, 1));">${esc(
       h.region_name || "—"
     )}</div></td>
       <td>${esc(h.alliance_owner || "—")}</td>
       <td><span class="pill ${typeCls}">${esc(h.hub_type)}</span></td>
       <td>${h.max_jump_ly > 0 ? `<strong>${h.max_jump_ly} LY</strong>` : '<span class="muted">Subcap</span>'}</td>
       <td>${h.has_ansiblex ? '<span class="pill pill-warm">Yes</span>' : '<span class="muted">No</span>'}</td>
-      <td><span class="pill ${confCls}">${esc(h.confidence)}</span><div class="muted" style="font-size:8.5px;">${esc(
+      <td><span class="pill ${confCls}">${esc(h.confidence)}</span><div class="muted" style="font-size:calc(8.5px * var(--font-scale, 1));">${esc(
       h.verified_utc || ""
     )}</div></td>
       <td>${esc(h.notes || "—")}</td>
@@ -1573,7 +1931,7 @@ async function refreshWormholes() {
         <td>${esc(h.kspace_region)}${
         h.matches_selected_region ? ' <span class="pill pill-ok">MATCH</span>' : ""
       }</td>
-        <td style="font-family:Consolas,monospace;font-size:10px;">${esc(h.in_sig)} / ${esc(h.out_sig)}</td>
+        <td style="font-family:Consolas,monospace;font-size:calc(10px * var(--font-scale, 1));">${esc(h.in_sig)} / ${esc(h.out_sig)}</td>
         <td>${esc(h.wh_type)} • ${esc(h.max_ship_size)}</td>
         <td>${h.remaining_hours > 0 ? `${h.remaining_hours}h` : "—"}</td>
         <td>${h.jumps_from_origin !== null ? `${h.jumps_from_origin}j` : "—"}</td>
@@ -1644,7 +2002,7 @@ async function loadAllianceRecon(query: string) {
     selectedAllianceRecon = rep;
     selectedSystemRecon = null;
     btnDeepAudit.disabled = false;
-    btnAuditSheet.disabled = true;
+    btnAuditSheet.disabled = false;
     btnCopyBrief.disabled = false;
     btnCopyCsv.disabled = false;
     btnPinCompare.disabled = true;
@@ -1739,6 +2097,16 @@ function renderSystemReconCard(rep: SystemReconReport) {
 
   rcSovPill.textContent = rep.is_blue_sov ? `BLUE: ${rep.sov_alliance_name}` : rep.sov_alliance_name;
   rcSovPill.className = rep.is_blue_sov ? "pill pill-blue" : "pill pill-hostile";
+  if (rep.sov_alliance_id > 0) {
+    btnCompileSovDoctrines.style.display = "inline-block";
+    btnCompileSovDoctrines.textContent = `Compile ${rep.sov_alliance_name.slice(0, 18)} Doctrines`;
+    btnCompileSovDoctrines.onclick = async () => {
+      await loadAllianceRecon(String(rep.sov_alliance_id));
+      await executeDeepAudit(false, false);
+    };
+  } else {
+    btnCompileSovDoctrines.style.display = "none";
+  }
 
   if (rep.ly_dist !== null && rep.staging_name) {
     rcLyPill.style.display = "inline-block";
@@ -1811,13 +2179,13 @@ function renderSystemReconCard(rep: SystemReconReport) {
               <strong>${esc(h.hub_system_name)}</strong>
               <span class="muted">(${esc(h.alliance_owner || h.hub_type)})</span>
               ${umbBadge}
-              <div class="muted" style="font-size:9px;">${distStr} • ${esc(h.confidence)}${
+              <div class="muted" style="font-size:calc(9px * var(--font-scale, 1));">${distStr} • ${esc(h.confidence)}${
           h.verified_utc ? ` (${esc(h.verified_utc)})` : ""
         }${h.caveat ? ` • ${esc(h.caveat)}` : ""}</div>
             </div>
             <div style="text-align:right;white-space:nowrap;">
               <span class="pill ${riskPillClass(h.risk_level)}">${esc(h.summary_pill)}</span>
-              <div class="muted" style="font-size:8.5px;">Fast Resp ${h.qrf_eta_min}–${h.qrf_eta_max}m | Fleet ${
+              <div class="muted" style="font-size:calc(8.5px * var(--font-scale, 1));">Fast Resp ${h.qrf_eta_min}–${h.qrf_eta_max}m | Fleet ${
           h.fleet_eta_min
         }–${h.fleet_eta_max}m</div>
             </div>
@@ -1872,6 +2240,7 @@ function renderAllianceReconCard(rep: AllianceReconReport) {
   rcSec.textContent = `ID ${rep.alliance_id}`;
   rcSovPill.textContent = rep.is_blue_alliance ? "BLUE ALLIANCE" : "NEUTRAL / HOSTILE";
   rcSovPill.className = rep.is_blue_alliance ? "pill pill-blue" : "pill pill-hostile";
+  btnCompileSovDoctrines.style.display = "none";
   rcLyPill.style.display = "none";
   rcObsBanner.style.display = "none";
   rcResponseHubs.style.display = "none";
@@ -1911,38 +2280,100 @@ function renderAllianceReconCard(rep: AllianceReconReport) {
 }
 
 // --- 6. On-Demand System Deep Audit + Export to Google Sheet ---
-async function executeDeepAudit(forcePushSheet: boolean) {
-  // Branch A: Alliance-Only Deep Audit
+async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false) {
+  // Branch A: Full Alliance Doctrine & QRF Compiler (+ optional Google Sheet push)
   if (!selectedSystemRecon && selectedAllianceRecon) {
     const ally = selectedAllianceRecon;
     const label = `${ally.alliance_name} [${ally.ticker}]`;
     btnDeepAudit.disabled = true;
+    btnAuditSheet.disabled = true;
+    btnRecompileAudit.disabled = true;
     auditCard.classList.add("visible");
     auditCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
     sheetStatusBar.classList.remove("err");
     sheetStatusBar.textContent = "";
 
-    try {
-      btnDeepAudit.textContent = "Auditing...";
-      auditHeader.textContent = `ALLIANCE DEEP AUDIT: ${label} — Fetching latest deduplicated PvP killmails...`;
-      auditConfPill.textContent = "RUNNING";
-      auditSpan.textContent = "";
-      auditMetrics.innerHTML = "";
-      auditBreakdowns.innerHTML = "";
-      auditNotes.innerHTML = "";
+    let audit =
+      !forceRecompile &&
+      latestDeepAudit &&
+      latestDeepAudit.audit_scope === "ALLIANCE" &&
+      latestDeepAudit.system_id === ally.alliance_id
+        ? latestDeepAudit
+        : null;
 
-      const audit = await invoke<DeepAuditReport>("run_alliance_deep_audit", {
-        allianceQuery: String(ally.alliance_id),
-      });
-      latestDeepAudit = audit;
-      renderDeepAudit(audit);
+    try {
+      if (!audit) {
+        btnDeepAudit.textContent = "Compiling...";
+        auditHeader.textContent = `ALLIANCE DOCTRINE COMPILER: ${label} — Fetching up to 150 PvP killmails...`;
+        auditConfPill.textContent = "COMPILING";
+        auditSpan.textContent = "Checking 6h local SQLite cache / pulling zKillboard + ESI killmails...";
+        auditMetrics.innerHTML = "";
+        auditDoctrines.innerHTML = "";
+        auditBreakdowns.innerHTML = "";
+        auditNotes.innerHTML = "";
+
+        audit = await invoke<DeepAuditReport>("run_alliance_deep_audit", {
+          allianceQuery: String(ally.alliance_id),
+          forceRefresh: forceRecompile,
+        });
+        latestDeepAudit = audit;
+        renderDeepAudit(audit);
+      }
+
+      await ensureUnsavedSheetUrlSynced();
+      const hasSheetUrl = integConfig.sheets_webapp_url.trim().startsWith("https://");
+      if (forcePushSheet || (integConfig.sheets_auto_open && hasSheetUrl)) {
+        if (!hasSheetUrl) {
+          sheetStatusBar.classList.add("err");
+          sheetStatusBar.textContent =
+            "Google Sheet Web App URL not set yet — click 'Integrations' above to copy Code.gs and paste your Web App URL.";
+          integrationsDrawer.classList.add("open");
+          return;
+        }
+        btnAuditSheet.textContent = "Exporting...";
+        sheetStatusBar.textContent = "Pushing Alliance Doctrine Audit (summary, 7×24 matrix & killmails) to Google Sheets...";
+        const reconPayload = {
+          system_id: ally.alliance_id,
+          system_name: label,
+          region_name: `Alliance-Wide (${ally.sov_system_count} Sov)`,
+          security_status: -1.0,
+          sov_alliance_name: label,
+          is_blue_sov: ally.is_blue_alliance,
+          jumps_away: null,
+          ly_dist: null,
+          npc_kills_1h: 0,
+          ship_kills_1h: ally.zkill_ships_destroyed,
+          pod_kills_1h: ally.zkill_ships_lost,
+          ship_jumps_1h: ally.corp_count,
+          ess_heat: `${ally.zkill_danger_ratio}% DNG`,
+          ess_verdict: `Alliance Doctrine Compile (${audit.doctrine_comps?.map((c) => `${c.tier}: ${c.label}`).slice(0, 3).join(" | ") || "See breakdown"})`,
+          tz: ally.tz,
+          top_defender_ships: ally.top_ships,
+        };
+        const res = await invoke<SheetExportResult>("export_deep_audit_to_sheet", {
+          systemName: `Alliance - ${ally.ticker || ally.alliance_name}`,
+          recon: reconPayload,
+          audit,
+          openInBrowser: true,
+        });
+        sheetStatusBar.classList.remove("err");
+        sheetStatusBar.textContent = `✓ Opened Google Sheet tab '${res.tab_name}' in browser!`;
+      }
     } catch (err) {
-      auditHeader.textContent = `ALLIANCE DEEP AUDIT FAILED (${label})`;
-      auditConfPill.textContent = "ERROR";
-      auditSpan.textContent = String(err);
+      if (!audit) {
+        auditHeader.textContent = `ALLIANCE DOCTRINE COMPILE FAILED (${label})`;
+        auditConfPill.textContent = "ERROR";
+        auditSpan.textContent = String(err);
+      } else {
+        sheetStatusBar.classList.add("err");
+        sheetStatusBar.textContent = `Google Sheet export error: ${String(err)}`;
+      }
     } finally {
       btnDeepAudit.textContent = "Deep Audit";
+      btnAuditSheet.textContent = "Audit → Sheet";
       btnDeepAudit.disabled = !selectedSystemRecon && !selectedAllianceRecon;
+      btnAuditSheet.disabled = !selectedSystemRecon && !selectedAllianceRecon;
+      btnRecompileAudit.disabled = false;
     }
     return;
   }
@@ -1959,8 +2390,8 @@ async function executeDeepAudit(forcePushSheet: boolean) {
   sheetStatusBar.classList.remove("err");
   sheetStatusBar.textContent = "";
 
-  // Reuse already-fetched audit for the same system when clicking "Audit -> Sheet"
   let audit =
+    !forceRecompile &&
     latestDeepAudit &&
     latestDeepAudit.audit_scope !== "ALLIANCE" &&
     latestDeepAudit.system_id === recon.system_id
@@ -1974,6 +2405,7 @@ async function executeDeepAudit(forcePushSheet: boolean) {
       auditConfPill.textContent = "RUNNING";
       auditSpan.textContent = "";
       auditMetrics.innerHTML = "";
+      auditDoctrines.innerHTML = "";
       auditBreakdowns.innerHTML = "";
       auditNotes.innerHTML = "";
 
@@ -2018,40 +2450,92 @@ async function executeDeepAudit(forcePushSheet: boolean) {
     btnDeepAudit.textContent = "Deep Audit";
     btnAuditSheet.textContent = "Audit → Sheet";
     btnDeepAudit.disabled = !selectedSystemRecon && !selectedAllianceRecon;
-    btnAuditSheet.disabled = !selectedSystemRecon;
+    btnAuditSheet.disabled = !selectedSystemRecon && !selectedAllianceRecon;
   }
 }
 
-btnDeepAudit.addEventListener("click", () => void executeDeepAudit(false));
-btnAuditSheet.addEventListener("click", () => void executeDeepAudit(true));
+btnDeepAudit.addEventListener("click", () => void executeDeepAudit(false, false));
+btnAuditSheet.addEventListener("click", () => void executeDeepAudit(true, false));
+btnRecompileAudit.addEventListener("click", () => void executeDeepAudit(false, true));
 
 function renderDeepAudit(rep: DeepAuditReport) {
   const isAlliance = rep.audit_scope === "ALLIANCE";
   auditCard.classList.add("visible");
-  auditHeader.textContent = `${isAlliance ? "ALLIANCE DEEP AUDIT" : "DEEP AUDIT"}: ${rep.system_name} (${rep.retrieved_utc})`;
+  btnRecompileAudit.style.display = isAlliance ? "inline-block" : "none";
+  const cacheTag = isAlliance && rep.cached_from_db ? " • Cached (6h)" : "";
+  auditHeader.textContent = `${isAlliance ? "ALLIANCE DOCTRINE COMPILER" : "DEEP AUDIT"}: ${rep.system_name} (${rep.retrieved_utc}${cacheTag})`;
   auditConfPill.textContent = rep.confidence_tier;
   auditConfPill.className = `pill ${confPillClass(rep.confidence_tier)}`;
-  auditSpan.textContent = `Audited ${rep.audited_pvp_count} PvP killmails (${rep.oldest_km_utc} → ${rep.newest_km_utc}) • ${rep.total_zkb_fetched} zKB records (${rep.npc_kills_excluded} NPC excluded, ${rep.solo_kills_count} solo)`;
+  auditSpan.textContent = `Compiled ${rep.audited_pvp_count} PvP killmails (${rep.oldest_km_utc} → ${rep.newest_km_utc}) • ${rep.total_zkb_fetched} zKB records (${rep.npc_kills_excluded} NPC excluded, ${rep.solo_kills_count} solo)`;
 
-  auditMetrics.innerHTML = `
-    <div class="stat-box"><div class="stat-val">${rep.unique_pilots}</div><div class="stat-lbl">${isAlliance ? "Alliance Pilots" : "Unique Pilots"}</div></div>
-    <div class="stat-box"><div class="stat-val">${rep.estimated_engagements}</div><div class="stat-lbl">Est. Fights (15m)</div></div>
-    <div class="stat-box"><div class="stat-val">${rep.kills_last_7d} / ${rep.kills_older}</div><div class="stat-lbl">Last 7d / Older</div></div>
-    <div class="stat-box"><div class="stat-val">${rep.total_isk_b}B</div><div class="stat-lbl">Mean ${rep.mean_isk_m}M / Med ${rep.median_isk_m}M</div></div>
-  `;
+  if (isAlliance) {
+    const kCnt = rep.alliance_kills_count ?? 0;
+    const lCnt = rep.alliance_losses_count ?? 0;
+    auditMetrics.innerHTML = `
+      <div class="stat-box"><div class="stat-val">${rep.unique_pilots}</div><div class="stat-lbl">Active Alliance Pilots</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.estimated_engagements}</div><div class="stat-lbl">Engagements (Sys+15m)</div></div>
+      <div class="stat-box"><div class="stat-val" style="color:#3fb950;">${kCnt} <span class="muted">/</span> <span style="color:#ff7b72;">${lCnt}</span></div><div class="stat-lbl">Alliance Kills / Losses</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.total_isk_b}B</div><div class="stat-lbl">Mean ${rep.mean_isk_m}M / Med ${rep.median_isk_m}M</div></div>
+    `;
+  } else {
+    auditMetrics.innerHTML = `
+      <div class="stat-box"><div class="stat-val">${rep.unique_pilots}</div><div class="stat-lbl">Unique Pilots</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.estimated_engagements}</div><div class="stat-lbl">Est. Fights (15m)</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.kills_last_7d} / ${rep.kills_older}</div><div class="stat-lbl">Last 7d / Older</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.total_isk_b}B</div><div class="stat-lbl">Mean ${rep.mean_isk_m}M / Med ${rep.median_isk_m}M</div></div>
+    `;
+  }
 
-  const renderNameList = (title: string, items: NameCount[]) => {
+  // Compiled Fleet & QRF Doctrines section (Alliance Compiler)
+  const comps = rep.doctrine_comps ?? [];
+  if (isAlliance && comps.length > 0) {
+    const compRows = comps
+      .map((c) => {
+        const tierCls = c.tier === "MAINLINE" ? "pill-hot" : "pill-warm";
+        const tierLbl = c.tier === "MAINLINE" ? "MAINLINE (15+)" : "QRF (2–14)";
+        const hullChips = c.top_hulls
+          .map((h) => `<span class="ship-chip">${esc(h.name)} (${h.count})</span>`)
+          .join(" ");
+        return `
+          <div class="doctrine-comp-row">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;">
+              <span class="pill ${tierCls}">${tierLbl}</span>
+              <strong>${esc(c.label)}</strong>
+              ${hullChips}
+            </div>
+            <span class="muted" style="white-space:nowrap;">${c.engagements} fight${c.engagements === 1 ? "" : "s"} • avg ${c.avg_alliance_pilots} pilots</span>
+          </div>
+        `;
+      })
+      .join("");
+    auditDoctrines.innerHTML = `
+      <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#f0c674;margin-bottom:2px;">Compiled Mainline Fleet &amp; QRF Doctrines</div>
+      ${compRows}
+    `;
+  } else {
+    auditDoctrines.innerHTML = "";
+  }
+
+  const renderNameList = (title: string, items: NameCount[], color = "#d2a8ff") => {
     const body =
-      items.length > 0
+      items && items.length > 0
         ? items.map((x) => `<div>${esc(x.name)} <strong style="color:#79c0ff;">(${x.count})</strong></div>`).join("")
         : `<div class="muted">None</div>`;
-    return `<div class="audit-box"><strong style="color:#d2a8ff;">${title}</strong><div style="margin-top:3px;">${body}</div></div>`;
+    return `<div class="audit-box"><strong style="color:${color};">${title}</strong><div style="margin-top:3px;">${body}</div></div>`;
   };
 
-  auditBreakdowns.innerHTML =
-    renderNameList(isAlliance ? "Opponents / Co-Fighters" : "Recurring Attackers", rep.top_attacker_groups) +
-    renderNameList(isAlliance ? "Hulls Flown by Alliance" : "Top Attacker Hulls", rep.top_attacker_hulls) +
-    renderNameList(isAlliance ? "Target / Loss Hulls" : "Top Victim Hulls", rep.top_victim_hulls);
+  if (isAlliance) {
+    auditBreakdowns.innerHTML =
+      renderNameList("QRF / Standing (2–14)", rep.qrf_hulls ?? [], "#f0c674") +
+      renderNameList("Mainline Fleet (15+)", rep.mainline_hulls ?? [], "#ff7b72") +
+      renderNameList("Common Losses / Krabs", rep.krab_loss_hulls ?? [], "#7ee787") +
+      renderNameList("Active Kill Hotspots", rep.active_hotspots ?? [], "#79c0ff");
+  } else {
+    auditBreakdowns.innerHTML =
+      renderNameList("Recurring Attackers", rep.top_attacker_groups) +
+      renderNameList("Top Attacker Hulls", rep.top_attacker_hulls) +
+      renderNameList("Top Victim Hulls", rep.top_victim_hulls);
+  }
 
   const lims = rep.limitations.map((l) => `<li>${esc(l)}</li>`).join("");
   const checks = rep.scout_checklist.map((c) => `<li>${esc(c)}</li>`).join("");
@@ -2120,10 +2604,18 @@ btnCopyBrief.addEventListener("click", async () => {
       `- **Timezone (${a.tz.confidence_tier}, n=${a.tz.sample_size}):** Now = ${a.tz.timezone_status} | Today 2h Prime: ${a.tz.today_2h.prime_window} | Today 2h Off-Time: ${a.tz.today_2h.off_window}`,
       `- **Top 7d Hulls:** ${a.top_ships.join(", ") || "None"}`,
       latestDeepAudit && latestDeepAudit.audit_scope === "ALLIANCE" && latestDeepAudit.system_id === a.alliance_id
-        ? `- **Alliance Deep Audit (${latestDeepAudit.audited_pvp_count} PvP KMs, ${latestDeepAudit.oldest_km_utc} → ${latestDeepAudit.newest_km_utc}):** ${latestDeepAudit.unique_pilots} active alliance pilots, ~${latestDeepAudit.estimated_engagements} engagements, Median ${latestDeepAudit.median_isk_m}M ISK | Hulls Flown: ${latestDeepAudit.top_attacker_hulls
-            .slice(0, 5)
-            .map((h) => `${h.name} (${h.count})`)
-            .join(", ")}`
+        ? [
+            `- **Alliance Doctrine Compile (${latestDeepAudit.audited_pvp_count} PvP KMs, ${latestDeepAudit.oldest_km_utc} → ${latestDeepAudit.newest_km_utc}):** ${latestDeepAudit.unique_pilots} active pilots, ${latestDeepAudit.estimated_engagements} fights (${latestDeepAudit.alliance_kills_count ?? 0}K / ${latestDeepAudit.alliance_losses_count ?? 0}L), Median ${latestDeepAudit.median_isk_m}M ISK`,
+            (latestDeepAudit.doctrine_comps?.length ?? 0) > 0
+              ? `- **Compiled Doctrines:** ${(latestDeepAudit.doctrine_comps ?? []).slice(0, 4).map((c) => `[${c.tier}] ${c.label} (${c.engagements} fights, avg ${c.avg_alliance_pilots}p)`).join(" | ")}`
+              : "",
+            (latestDeepAudit.qrf_hulls?.length ?? 0) > 0
+              ? `- **QRF / Standing Hulls (2–14):** ${(latestDeepAudit.qrf_hulls ?? []).slice(0, 5).map((h) => `${h.name} (${h.count})`).join(", ")}`
+              : "",
+            (latestDeepAudit.active_hotspots?.length ?? 0) > 0
+              ? `- **Active Hotspots:** ${(latestDeepAudit.active_hotspots ?? []).slice(0, 5).map((s) => `${s.name} (${s.count})`).join(", ")}`
+              : "",
+          ].filter(Boolean).join("\n")
         : "",
       `- **Retrieved:** ${a.tz.retrieved_utc}`,
     ]
@@ -2161,7 +2653,7 @@ function renderCompareCard() {
   const b = pinnedCompareB;
   compareCard.classList.add("visible");
   compareBody.innerHTML = `
-    <table style="font-size:10px;">
+    <table style="font-size:calc(10px * var(--font-scale, 1));">
       <tr>
         <th style="position:static;background:transparent;">Metric</th>
         <th style="position:static;background:transparent;color:#58a6ff;">A: ${esc(a.system_name)}</th>
@@ -2279,9 +2771,10 @@ async function discoverChannels() {
 async function refreshIntelFeed() {
   lastFeedRefresh = Date.now();
   try {
+    const maxMins = uiPrefs.intelMaxMinutes || 15;
     const reports = await invoke<IntelChatReport[]>("get_intel_feed", {
       includeJunk: chkShowJunk.checked,
-      maxAgeMinutes: 45,
+      maxAgeMinutes: maxMins,
     });
 
     const filtered = chkHomeOnly.checked ? reports.filter((r) => r.is_home_threat) : reports;
@@ -2291,7 +2784,7 @@ async function refreshIntelFeed() {
         ${
           chkHomeOnly.checked
             ? "No active Home Safety threats within your alert radius."
-            : "No filtered Fleet or Alliance intel reports in the last 45m. Click <strong>Channels / Home</strong> to select channels or <strong>Test</strong> to preview."
+            : `No fresh Fleet or Alliance intel in the last ${maxMins}m. Click <strong>Channels / Home</strong> to select channels or <strong>Test</strong> to preview.`
         }
       </div>`;
       return;
@@ -2301,7 +2794,7 @@ async function refreshIntelFeed() {
     for (const rep of filtered) {
       const ageSec = Math.max(0, nowSec - rep.timestamp_epoch);
       const ageStr = ageSec < 60 ? `${ageSec}s` : `${Math.floor(ageSec / 60)}m`;
-      const isStale = ageSec > 900;
+      const isStale = ageSec > 600;
 
       const card = document.createElement("div");
       card.className = `feed-card sev-${rep.severity}${rep.is_home_threat ? " home-threat" : ""}${
@@ -2431,14 +2924,29 @@ listen("eve-intel-chat-event", () => {
   if (Date.now() - lastFeedRefresh > 500) void refreshIntelFeed();
 });
 
+listen<AllianceAuditProgressPayload>("alliance-audit-progress", (event) => {
+  const p = event.payload;
+  auditHeader.textContent = `ALLIANCE DOCTRINE COMPILER: ${p.label} — Compiling ${p.done} / ${p.total} PvP killmails...`;
+  const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
+  auditConfPill.textContent = `${pct}%`;
+});
+
 setInterval(() => {
   updateUtcClock();
   void refreshIntelFeed();
+  void refreshDeltaStatus();
 }, 20000);
 
 // --- Startup ---
 async function init() {
+  uiPrefs = loadUiPrefs();
+  shipMetaCollapsed = uiPrefs.collapseShipMetaDefault;
+  btnToggleShipMeta.textContent = shipMetaCollapsed ? "Show" : "Hide";
+  applyUiPrefs(false);
+  wireResizableSplitters();
+  wireSettingsControls();
   updateUtcClock();
+  void refreshDeltaStatus();
   await loadIntegrationsConfig();
   await loadScoutingConfig();
   await loadRegionsAndQuadrants();

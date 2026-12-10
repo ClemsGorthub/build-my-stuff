@@ -288,6 +288,13 @@ pub fn init_database(db_path: &Path) -> Result<Connection, String> {
             FOREIGN KEY (snapshot_epoch) REFERENCES npc_snapshot_runs(snapshot_epoch) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS alliance_audit_cache (
+            alliance_id INTEGER PRIMARY KEY,
+            alliance_name TEXT NOT NULL DEFAULT '',
+            report_json TEXT NOT NULL,
+            updated_epoch INTEGER NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_eve_systems_name ON eve_systems(system_name);
         CREATE INDEX IF NOT EXISTS idx_eve_systems_region ON eve_systems(region_id);
         CREATE INDEX IF NOT EXISTS idx_npc_kill_snapshots_epoch ON npc_kill_snapshots(snapshot_epoch);
@@ -1779,4 +1786,56 @@ pub fn load_previous_npc_snapshot(
     }
 
     Some((prev_epoch, map))
+}
+
+
+/// Counts how many local hourly NPC kill snapshots exist within the last 4 hours (used for Delta readiness UI).
+pub fn count_recent_npc_snapshots(conn: &Connection, now_epoch: i64) -> usize {
+    let min_epoch = now_epoch - 14_400;
+    conn.query_row(
+        "SELECT COUNT(*) FROM npc_snapshot_runs WHERE snapshot_epoch >= ?1",
+        params![min_epoch],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|c| c.max(0) as usize)
+    .unwrap_or(0)
+}
+
+// --- 6-Hour SQLite Cache for Compiled Alliance Doctrine & QRF Audits ---
+
+pub fn get_cached_alliance_audit(
+    conn: &Connection,
+    alliance_id: i64,
+    now_epoch: i64,
+    max_age_secs: i64,
+) -> Option<String> {
+    if alliance_id <= 0 {
+        return None;
+    }
+    let cutoff = now_epoch - max_age_secs;
+    conn.query_row(
+        "SELECT report_json FROM alliance_audit_cache WHERE alliance_id = ?1 AND updated_epoch >= ?2",
+        params![alliance_id, cutoff],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn upsert_cached_alliance_audit(
+    conn: &Connection,
+    alliance_id: i64,
+    alliance_name: &str,
+    report_json: &str,
+    updated_epoch: i64,
+) -> Result<(), String> {
+    if alliance_id <= 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO alliance_audit_cache (alliance_id, alliance_name, report_json, updated_epoch)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![alliance_id, alliance_name, report_json, updated_epoch],
+    )
+    .map_err(|e| format!("Failed to cache alliance audit: {}", e))?;
+    Ok(())
 }

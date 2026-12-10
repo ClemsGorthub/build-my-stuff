@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use super::sde_seed::HULL_SEEDS;
 
@@ -125,6 +125,64 @@ pub fn extract_channel_prefix_from_filename(filename: &str) -> Option<String> {
     None
 }
 
+
+/// Parses an EVE Online chatlog UTC timestamp (`YYYY.MM.DD HH:MM:SS`) into Unix epoch seconds.
+pub fn parse_eve_chat_timestamp_utc(ts_str: &str) -> Option<i64> {
+    let clean = ts_str.trim();
+    let (date_part, time_part) = clean.split_once(' ')?;
+    let mut d_it = date_part.split('.');
+    let y: i64 = d_it.next()?.parse().ok()?;
+    let m: u32 = d_it.next()?.parse().ok()?;
+    let d: u32 = d_it.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || y < 2003 {
+        return None;
+    }
+
+    let mut t_it = time_part.split(':');
+    let hh: i64 = t_it.next()?.parse().ok()?;
+    let mm: i64 = t_it.next()?.parse().ok()?;
+    let ss: i64 = t_it.next()?.parse().ok()?;
+    if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) || !(0..=59).contains(&ss) {
+        return None;
+    }
+
+    // Howard Hinnant civil-to-days formula (UTC)
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let m_adj = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + (doe as i64) - 719468;
+
+    Some(days * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+/// Formats a Unix epoch timestamp into EVE Online's UTC chatlog format (`YYYY.MM.DD HH:MM:SS`).
+pub fn format_eve_chat_timestamp_utc(epoch: i64) -> String {
+    let days = epoch.div_euclid(86400);
+    let secs_of_day = epoch.rem_euclid(86400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+
+    format!(
+        "{:04}.{:02}.{:02} {:02}:{:02}:{:02}",
+        year, m, d, hour, minute, second
+    )
+}
+
 /// Parses a single EVE Chatlog line from Fleet or an Alliance Intel channel through the
 /// two-stage tactical signal/junk filter.
 /// Format: `[ 2026.12.05 09:15:22 ] Pilot Name > ZXB-VC 3x Loki + Sabre on gate`
@@ -149,10 +207,8 @@ pub fn parse_intel_chat_line(
         return None;
     }
 
-    let now_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    // Require a valid EVE UTC timestamp so malformed/partial lines cannot spoof current time
+    let msg_epoch = parse_eve_chat_timestamp_utc(&ts_str)?;
 
     let msg_low = msg.to_lowercase();
 
@@ -257,14 +313,14 @@ pub fn parse_intel_chat_line(
 
     let id = format!(
         "{}:{}:{}",
-        now_epoch,
+        msg_epoch,
         channel_name.to_lowercase(),
         simple_hash(&format!("{}|{}|{}", ts_str, reporter, msg))
     );
 
     Some(IntelChatReport {
         id,
-        timestamp_epoch: now_epoch,
+        timestamp_epoch: msg_epoch,
         timestamp_str: ts_str,
         channel_name: channel_name.to_string(),
         channel_kind: channel_kind.to_string(),
