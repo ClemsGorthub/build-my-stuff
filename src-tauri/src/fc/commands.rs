@@ -1311,26 +1311,39 @@ pub async fn run_system_deep_audit(
 #[tauri::command]
 pub fn get_npc_delta_status(state: State<FcState>) -> DeltaStatusView {
     let now = now_epoch();
-    let snapshots_collected = state
+    let (current_bucket_epoch, next_rollover_epoch) = state
+        .universe_activity
+        .lock()
+        .map(|u| (u.kills_bucket_epoch, u.kills_expires_epoch))
+        .unwrap_or((0, 0));
+    let bucket_ref = if current_bucket_epoch > 0 {
+        current_bucket_epoch
+    } else {
+        now
+    };
+
+    let (snapshots_collected, adjacent_span_mins) = state
         .conn
         .lock()
         .ok()
-        .map(|c| db::count_recent_npc_snapshots(&c, now))
-        .unwrap_or(0);
-    let next_rollover_epoch = state
-        .universe_activity
-        .lock()
-        .map(|u| u.kills_expires_epoch)
-        .unwrap_or(0);
+        .map(|c| {
+            (
+                db::count_recent_npc_snapshots(&c, now),
+                db::get_adjacent_npc_snapshot_span_mins(&c, bucket_ref),
+            )
+        })
+        .unwrap_or((0, None));
+
     let seconds_until_rollover = if next_rollover_epoch > now {
         next_rollover_epoch - now
     } else {
         0
     };
-    let ready = snapshots_collected >= 2;
-    let status_text = if ready {
-        format!("Delta: Live ({} local hourly snapshots)", snapshots_collected)
-    } else if snapshots_collected == 1 {
+
+    let ready = adjacent_span_mins.is_some();
+    let status_text = if let Some(mins) = adjacent_span_mins {
+        format!("Delta: Live (~{}m window)", mins)
+    } else if snapshots_collected >= 1 || current_bucket_epoch > 0 {
         if seconds_until_rollover > 0 {
             let mins = ((seconds_until_rollover + 59) / 60).max(1);
             format!("Delta: Warming up (1/2) — live in ~{}m", mins)
@@ -1376,7 +1389,7 @@ pub async fn run_alliance_deep_audit(
     let now = now_epoch();
     let bypass_cache = force_refresh.unwrap_or(false);
 
-    // 1. Check 6-hour local SQLite cache first
+    // 1. Check 6-hour local SQLite cache first (require v2 multi-page HD/Coalition compiler)
     if !bypass_cache {
         let cached_json = state
             .conn
@@ -1385,19 +1398,25 @@ pub async fn run_alliance_deep_audit(
             .and_then(|c| db::get_cached_alliance_audit(&c, alliance_id, now, 6 * 3600));
         if let Some(raw) = cached_json {
             if let Ok(mut rep) = serde_json::from_str::<DeepAuditReport>(&raw) {
-                rep.cached_from_db = true;
-                return Ok(rep);
+                if rep.compiler_version >= 2 {
+                    rep.cached_from_db = true;
+                    return Ok(rep);
+                }
             }
         }
     }
 
-    // 2. Compile up to 150 PvP killmails with live progress events
+    // Load ESI sov map so we can separate Home Defense (in-sov) vs away deployments
+    let activity = ensure_universe_activity(&state).await?;
+
+    // 2. Compile multi-page battle-spread PvP killmails with live progress events
     let app_clone = app.clone();
     let label_clone = label.clone();
     let report = scouting::run_alliance_deep_audit_with_progress(
         alliance_id,
         &alliance_name,
         &ticker,
+        &activity.sov_alliance,
         move |done, total| {
             let _ = app_clone.emit(
                 "alliance-audit-progress",

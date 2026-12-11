@@ -298,8 +298,16 @@ interface DoctrineCompRow {
   label: string;
   tier: string;
   engagements: number;
+  hd_engagements?: number;
   avg_alliance_pilots: number;
   top_hulls: NameCount[];
+  support_hulls?: NameCount[];
+}
+
+interface CoalitionWingRow {
+  alliance_name: string;
+  shared_fights: number;
+  top_core_hulls: NameCount[];
 }
 
 interface AllianceAuditProgressPayload {
@@ -335,12 +343,16 @@ interface DeepAuditReport {
   limitations: string[];
   scout_checklist: string[];
   killmails: AuditedKillmailRow[];
+  compiler_version?: number;
   alliance_kills_count?: number;
   alliance_losses_count?: number;
+  hd_core_hulls?: NameCount[];
   qrf_hulls?: NameCount[];
   mainline_hulls?: NameCount[];
+  support_logi_hulls?: NameCount[];
   krab_loss_hulls?: NameCount[];
   doctrine_comps?: DoctrineCompRow[];
+  coalition_wings?: CoalitionWingRow[];
   active_hotspots?: NameCount[];
   cached_from_db?: boolean;
 }
@@ -2304,7 +2316,7 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
     try {
       if (!audit) {
         btnDeepAudit.textContent = "Compiling...";
-        auditHeader.textContent = `ALLIANCE DOCTRINE COMPILER: ${label} — Fetching up to 150 PvP killmails...`;
+        auditHeader.textContent = `ALLIANCE DOCTRINE COMPILER: ${label} — Scanning up to 5 pages of kills + losses & compiling HD/Mainline doctrines...`;
         auditConfPill.textContent = "COMPILING";
         auditSpan.textContent = "Checking 6h local SQLite cache / pulling zKillboard + ESI killmails...";
         auditMetrics.innerHTML = "";
@@ -2332,6 +2344,22 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
         }
         btnAuditSheet.textContent = "Exporting...";
         sheetStatusBar.textContent = "Pushing Alliance Doctrine Audit (summary, 7×24 matrix & killmails) to Google Sheets...";
+        const compiledCoreHulls = (
+          (audit.hd_core_hulls && audit.hd_core_hulls.length > 0
+            ? audit.hd_core_hulls
+            : audit.mainline_hulls && audit.mainline_hulls.length > 0
+            ? audit.mainline_hulls
+            : audit.top_attacker_hulls) || []
+        )
+          .slice(0, 8)
+          .map((h) => `${h.name} (${h.count})`);
+        const coalNote =
+          (audit.coalition_wings?.length ?? 0) > 0
+            ? ` | Coalition Wings: ${(audit.coalition_wings ?? [])
+                .slice(0, 3)
+                .map((w) => `${w.alliance_name} (${w.top_core_hulls.slice(0, 2).map((h) => h.name).join("/")})`)
+                .join(", ")}`
+            : "";
         const reconPayload = {
           system_id: ally.alliance_id,
           system_name: label,
@@ -2346,9 +2374,9 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
           pod_kills_1h: ally.zkill_ships_lost,
           ship_jumps_1h: ally.corp_count,
           ess_heat: `${ally.zkill_danger_ratio}% DNG`,
-          ess_verdict: `Alliance Doctrine Compile (${audit.doctrine_comps?.map((c) => `${c.tier}: ${c.label}`).slice(0, 3).join(" | ") || "See breakdown"})`,
+          ess_verdict: `Doctrines: ${audit.doctrine_comps?.map((c) => `[${c.tier}] ${c.label}`).slice(0, 4).join(" | ") || "See breakdown"}${coalNote}`,
           tz: ally.tz,
-          top_defender_ships: ally.top_ships,
+          top_defender_ships: compiledCoreHulls.length > 0 ? compiledCoreHulls : ally.top_ships,
         };
         const res = await invoke<SheetExportResult>("export_deep_audit_to_sheet", {
           systemName: `Alliance - ${ally.ticker || ally.alliance_name}`,
@@ -2486,32 +2514,76 @@ function renderDeepAudit(rep: DeepAuditReport) {
     `;
   }
 
-  // Compiled Fleet & QRF Doctrines section (Alliance Compiler)
+  // Compiled Fleet, Home Defense & Coalition Wings section (Alliance Compiler v2)
   const comps = rep.doctrine_comps ?? [];
-  if (isAlliance && comps.length > 0) {
-    const compRows = comps
-      .map((c) => {
-        const tierCls = c.tier === "MAINLINE" ? "pill-hot" : "pill-warm";
-        const tierLbl = c.tier === "MAINLINE" ? "MAINLINE (15+)" : "QRF (2–14)";
-        const hullChips = c.top_hulls
-          .map((h) => `<span class="ship-chip">${esc(h.name)} (${h.count})</span>`)
-          .join(" ");
-        return `
-          <div class="doctrine-comp-row">
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;">
-              <span class="pill ${tierCls}">${tierLbl}</span>
-              <strong>${esc(c.label)}</strong>
-              ${hullChips}
+  const wings = rep.coalition_wings ?? [];
+  if (isAlliance && (comps.length > 0 || wings.length > 0)) {
+    const sections: string[] = [];
+
+    if (comps.length > 0) {
+      const compRows = comps
+        .map((c) => {
+          const isMain = c.tier.includes("MAINLINE");
+          const tierCls = isMain ? "pill-hot" : "pill-warm";
+          const hullChips = c.top_hulls
+            .map((h) => `<span class="ship-chip overlap">${esc(h.name)} (${h.count})</span>`)
+            .join(" ");
+          const suppChips =
+            c.support_hulls && c.support_hulls.length > 0
+              ? `<span class="muted" style="font-size:calc(9px * var(--font-scale, 1));">Support: ${c.support_hulls
+                  .map((s) => `${esc(s.name)} (${s.count})`)
+                  .join(", ")}</span>`
+              : "";
+          const hdTag =
+            (c.hd_engagements ?? 0) > 0
+              ? ` • <span style="color:#7ee787;">${c.hd_engagements} in-sov</span>`
+              : "";
+          return `
+            <div class="doctrine-comp-row" style="flex-direction:column;align-items:stretch;gap:2px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;">
+                  <span class="pill ${tierCls}">${esc(c.tier)}</span>
+                  <strong>${esc(c.label)}</strong>
+                  ${hullChips}
+                </div>
+                <span class="muted" style="white-space:nowrap;">${c.engagements} fight${c.engagements === 1 ? "" : "s"}${hdTag} • avg ${c.avg_alliance_pilots}p</span>
+              </div>
+              ${suppChips ? `<div>${suppChips}</div>` : ""}
             </div>
-            <span class="muted" style="white-space:nowrap;">${c.engagements} fight${c.engagements === 1 ? "" : "s"} • avg ${c.avg_alliance_pilots} pilots</span>
-          </div>
-        `;
-      })
-      .join("");
-    auditDoctrines.innerHTML = `
-      <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#f0c674;margin-bottom:2px;">Compiled Mainline Fleet &amp; QRF Doctrines</div>
-      ${compRows}
-    `;
+          `;
+        })
+        .join("");
+      sections.push(`
+        <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#f0c674;margin-bottom:2px;">Compiled Home Defense / Mainline (10+ / Caps) &amp; QRF Doctrines</div>
+        ${compRows}
+      `);
+    }
+
+    if (wings.length > 0) {
+      const wingRows = wings
+        .map((w) => {
+          const wChips = w.top_core_hulls
+            .map((h) => `<span class="ship-chip">${esc(h.name)} (${h.count})</span>`)
+            .join(" ");
+          return `
+            <div class="doctrine-comp-row">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;">
+                <span class="pill pill-purple">ALLY WING</span>
+                <strong>${esc(w.alliance_name)}</strong>
+                ${wChips}
+              </div>
+              <span class="muted" style="white-space:nowrap;">${w.shared_fights} shared fight${w.shared_fights === 1 ? "" : "s"}</span>
+            </div>
+          `;
+        })
+        .join("");
+      sections.push(`
+        <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#d2a8ff;margin-top:4px;margin-bottom:2px;">Coalition / Allied Support Wings (Co-Fighting on Same Grids)</div>
+        ${wingRows}
+      `);
+    }
+
+    auditDoctrines.innerHTML = sections.join("");
   } else {
     auditDoctrines.innerHTML = "";
   }
@@ -2525,9 +2597,14 @@ function renderDeepAudit(rep: DeepAuditReport) {
   };
 
   if (isAlliance) {
+    const hdOrMain =
+      (rep.hd_core_hulls?.length ?? 0) > 0
+        ? renderNameList("Home Defense Core DPS", rep.hd_core_hulls ?? [], "#ff7b72")
+        : renderNameList("Mainline Core DPS (10+)", rep.mainline_hulls ?? [], "#ff7b72");
     auditBreakdowns.innerHTML =
-      renderNameList("QRF / Standing (2–14)", rep.qrf_hulls ?? [], "#f0c674") +
-      renderNameList("Mainline Fleet (15+)", rep.mainline_hulls ?? [], "#ff7b72") +
+      hdOrMain +
+      renderNameList("QRF Core DPS (2–9)", rep.qrf_hulls ?? [], "#f0c674") +
+      renderNameList("Support / Logi / Tackle", rep.support_logi_hulls ?? [], "#d2a8ff") +
       renderNameList("Common Losses / Krabs", rep.krab_loss_hulls ?? [], "#7ee787") +
       renderNameList("Active Kill Hotspots", rep.active_hotspots ?? [], "#79c0ff");
   } else {
@@ -2609,8 +2686,14 @@ btnCopyBrief.addEventListener("click", async () => {
             (latestDeepAudit.doctrine_comps?.length ?? 0) > 0
               ? `- **Compiled Doctrines:** ${(latestDeepAudit.doctrine_comps ?? []).slice(0, 4).map((c) => `[${c.tier}] ${c.label} (${c.engagements} fights, avg ${c.avg_alliance_pilots}p)`).join(" | ")}`
               : "",
+            (latestDeepAudit.hd_core_hulls?.length ?? 0) > 0
+              ? `- **Home Defense Core DPS:** ${(latestDeepAudit.hd_core_hulls ?? []).slice(0, 6).map((h) => `${h.name} (${h.count})`).join(", ")}`
+              : "",
             (latestDeepAudit.qrf_hulls?.length ?? 0) > 0
-              ? `- **QRF / Standing Hulls (2–14):** ${(latestDeepAudit.qrf_hulls ?? []).slice(0, 5).map((h) => `${h.name} (${h.count})`).join(", ")}`
+              ? `- **QRF Core DPS (2–9):** ${(latestDeepAudit.qrf_hulls ?? []).slice(0, 5).map((h) => `${h.name} (${h.count})`).join(", ")}`
+              : "",
+            (latestDeepAudit.coalition_wings?.length ?? 0) > 0
+              ? `- **Coalition Support Wings:** ${(latestDeepAudit.coalition_wings ?? []).slice(0, 4).map((w) => `${w.alliance_name}: ${w.top_core_hulls.slice(0, 3).map((h) => h.name).join("/")}`).join(" | ")}`
               : "",
             (latestDeepAudit.active_hotspots?.length ?? 0) > 0
               ? `- **Active Hotspots:** ${(latestDeepAudit.active_hotspots ?? []).slice(0, 5).map((s) => `${s.name} (${s.count})`).join(", ")}`

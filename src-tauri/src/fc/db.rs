@@ -1744,7 +1744,8 @@ pub fn save_npc_kill_snapshot(
 }
 
 /// Loads the most recent stored NPC kill snapshot strictly prior to `current_snapshot_epoch`
-/// (within the last 4 hours so stale snapshots from a previous day are not reported as 1h deltas).
+/// ONLY if it is from the adjacent ESI hour (<= 90 minutes prior), so reopening the app
+/// hours later resets Delta instead of showing a multi-hour gap as a 1h delta.
 pub fn load_previous_npc_snapshot(
     conn: &Connection,
     current_snapshot_epoch: i64,
@@ -1753,7 +1754,7 @@ pub fn load_previous_npc_snapshot(
         return None;
     }
 
-    let min_epoch = current_snapshot_epoch - 14_400; // Within 4 hours
+    let min_epoch = current_snapshot_epoch - 5_400; // Adjacent ESI hour only (<= 90 min)
     let prev_epoch: i64 = conn
         .query_row(
             "SELECT snapshot_epoch
@@ -1789,9 +1790,33 @@ pub fn load_previous_npc_snapshot(
 }
 
 
-/// Counts how many local hourly NPC kill snapshots exist within the last 4 hours (used for Delta readiness UI).
+/// Checks whether a valid adjacent-hour previous snapshot exists strictly before
+/// `current_bucket_epoch` (within <= 90 minutes) and returns its age in minutes if ready.
+pub fn get_adjacent_npc_snapshot_span_mins(
+    conn: &Connection,
+    current_bucket_epoch: i64,
+) -> Option<i64> {
+    if current_bucket_epoch <= 0 {
+        return None;
+    }
+    let min_epoch = current_bucket_epoch - 5_400;
+    let prev_epoch: i64 = conn
+        .query_row(
+            "SELECT snapshot_epoch
+             FROM npc_snapshot_runs
+             WHERE snapshot_epoch < ?1 AND snapshot_epoch >= ?2
+             ORDER BY snapshot_epoch DESC
+             LIMIT 1",
+            params![current_bucket_epoch, min_epoch],
+            |r| r.get(0),
+        )
+        .ok()?;
+    Some(((current_bucket_epoch - prev_epoch).max(60) + 30) / 60)
+}
+
+/// Counts how many local hourly NPC kill snapshots exist within the last 95 minutes (used for Delta readiness UI).
 pub fn count_recent_npc_snapshots(conn: &Connection, now_epoch: i64) -> usize {
-    let min_epoch = now_epoch - 14_400;
+    let min_epoch = now_epoch - 5_700;
     conn.query_row(
         "SELECT COUNT(*) FROM npc_snapshot_runs WHERE snapshot_epoch >= ?1",
         params![min_epoch],

@@ -87,26 +87,6 @@ impl Default for LiveSession {
     }
 }
 
-pub struct AppState {
-    pub conn: Mutex<Connection>,
-    pub db_path: String,
-    pub session: Mutex<LiveSession>,
-    pub sso_auth: Mutex<Option<SsoAuthRecord>>,
-    pub esi_name_cache: Mutex<HashMap<i64, String>>,
-    pub custom_logs_dir: Arc<Mutex<Option<String>>>,
-    pub log_status: Arc<Mutex<LogWatcherStatus>>,
-    // Slice 5 Shared Scouting & Intel State
-    pub watched_intel_channels: Arc<Mutex<Vec<String>>>,
-    pub known_system_names: Arc<Mutex<HashSet<String>>>,
-    pub intel_feed: Arc<Mutex<Vec<IntelChatReport>>>,
-    pub universe_activity: Mutex<UniverseActivityCache>,
-    pub alliance_name_cache: Mutex<HashMap<i64, String>>,
-    pub route_dist_cache: Mutex<HashMap<(i64, i64), i64>>,
-    // Slice 7 Google Sheets + Nexum / EVE-Scout / EVE Metro Shortcut State
-    pub integrations_cfg: Mutex<IntegrationsConfig>,
-    pub shortcut_edges: Mutex<Vec<ShortcutEdge>>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SsoStatusView {
     pub client_id: String,
