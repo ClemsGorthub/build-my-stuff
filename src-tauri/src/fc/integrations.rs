@@ -17,6 +17,8 @@ pub const APPS_SCRIPT_CODE_GS: &str = include_str!("../../../google-sheets-bridg
 pub const THERA_SYSTEM_ID: i64 = 31000005;
 pub const TURNUR_SYSTEM_ID: i64 = 30002086;
 
+pub const DEFAULT_EVEMETRO_API_URL: &str = "https://api.evemetro.com/connections";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntegrationsConfig {
     pub sheets_webapp_url: String,
@@ -26,6 +28,12 @@ pub struct IntegrationsConfig {
     pub nexum_map_ids: Vec<String>,
     pub evemetro_api_url: String,
     pub evemetro_api_key: String,
+    #[serde(default)]
+    pub evemetro_character_id: String,
+    #[serde(default)]
+    pub evemetro_corporation_id: String,
+    #[serde(default)]
+    pub evemetro_alliance_id: String,
     pub use_shortcuts_default: bool,
     pub fleet_ship_size: String, // "small" | "medium" | "large" | "xl"
     pub skip_crit_eol: bool,
@@ -39,13 +47,33 @@ impl Default for IntegrationsConfig {
             nexum_base_url: "https://eve-nexum.com".to_string(),
             nexum_api_key: String::new(),
             nexum_map_ids: Vec::new(),
-            evemetro_api_url: String::new(),
+            evemetro_api_url: DEFAULT_EVEMETRO_API_URL.to_string(),
             evemetro_api_key: String::new(),
+            evemetro_character_id: String::new(),
+            evemetro_corporation_id: String::new(),
+            evemetro_alliance_id: String::new(),
             use_shortcuts_default: true,
             fleet_ship_size: "medium".to_string(),
             skip_crit_eol: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EveMetroIdentity {
+    pub character_id: Option<String>,
+    pub corporation_id: Option<String>,
+    pub alliance_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EveMetroTestResult {
+    pub ok: bool,
+    pub access: bool,
+    pub edge_count: usize,
+    pub pochven_systems: usize,
+    pub used_ids: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,10 +148,21 @@ pub fn load_integrations_config(conn: &Connection) -> IntegrationsConfig {
         }
     }
     if let Some(v) = db::get_setting(conn, "evemetro_api_url") {
-        cfg.evemetro_api_url = v;
+        if !v.trim().is_empty() {
+            cfg.evemetro_api_url = v;
+        }
     }
     if let Some(v) = db::get_setting(conn, "evemetro_api_key") {
         cfg.evemetro_api_key = v;
+    }
+    if let Some(v) = db::get_setting(conn, "evemetro_character_id") {
+        cfg.evemetro_character_id = v;
+    }
+    if let Some(v) = db::get_setting(conn, "evemetro_corporation_id") {
+        cfg.evemetro_corporation_id = v;
+    }
+    if let Some(v) = db::get_setting(conn, "evemetro_alliance_id") {
+        cfg.evemetro_alliance_id = v;
     }
     if let Some(v) = db::get_setting(conn, "use_shortcuts_default") {
         cfg.use_shortcuts_default = v != "false";
@@ -159,8 +198,12 @@ pub fn save_integrations_config(conn: &Connection, cfg: &IntegrationsConfig) -> 
     db::set_setting(conn, "nexum_api_key", cfg.nexum_api_key.trim())?;
     let maps_json = serde_json::to_string(&cfg.nexum_map_ids).unwrap_or_else(|_| "[]".to_string());
     db::set_setting(conn, "nexum_map_ids", &maps_json)?;
-    db::set_setting(conn, "evemetro_api_url", cfg.evemetro_api_url.trim())?;
+    let metro_url = normalize_evemetro_url(&cfg.evemetro_api_url);
+    db::set_setting(conn, "evemetro_api_url", &metro_url)?;
     db::set_setting(conn, "evemetro_api_key", cfg.evemetro_api_key.trim())?;
+    db::set_setting(conn, "evemetro_character_id", cfg.evemetro_character_id.trim())?;
+    db::set_setting(conn, "evemetro_corporation_id", cfg.evemetro_corporation_id.trim())?;
+    db::set_setting(conn, "evemetro_alliance_id", cfg.evemetro_alliance_id.trim())?;
     db::set_setting(
         conn,
         "use_shortcuts_default",
@@ -184,6 +227,36 @@ pub fn save_integrations_config(conn: &Connection, cfg: &IntegrationsConfig) -> 
 /// which ESI `/route/` naturally handles (returns 404 when unreachable by stargate).
 pub fn is_kspace_system_id(sys_id: i64) -> bool {
     (30_000_000..31_000_000).contains(&sys_id)
+}
+
+/// All 27 Pochven solar systems (disconnected from K-space stargates, despite having 30xxxxxx IDs).
+pub fn is_pochven_system_name(name: &str) -> bool {
+    const POCHVEN_SYSTEMS: &[&str] = &[
+        "ahtila", "ala", "angymonne", "archee", "arvasaras", "harva", "ichoriya",
+        "ignebaener", "kaunokka", "kino", "komo", "konola", "krirald", "kuharah",
+        "nalvula", "nani", "niarja", "otanuomi", "otela", "raravoss", "sakenta",
+        "senda", "skarkon", "tunudan", "urhinichi", "vale", "wirashoda",
+    ];
+    let clean = name.trim().to_lowercase();
+    POCHVEN_SYSTEMS.iter().any(|&p| p == clean)
+}
+
+/// True only for standard stargate-connected K-space systems (excludes J-space, Thera, and Pochven).
+pub fn is_routable_kspace_node(sys_id: i64, sys_name: &str) -> bool {
+    is_kspace_system_id(sys_id) && !is_pochven_system_name(sys_name)
+}
+
+pub fn normalize_evemetro_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_EVEMETRO_API_URL.to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("https://api.evemetro.com")
+        || trimmed.eq_ignore_ascii_case("http://api.evemetro.com")
+    {
+        return format!("{}/connections", trimmed);
+    }
+    trimmed.to_string()
 }
 
 pub fn normalize_ship_size(raw: &str) -> String {
@@ -632,43 +705,269 @@ fn parse_nexum_map_json(val: &Value, map_name: &str) -> Vec<ShortcutEdge> {
     edges
 }
 
-// --- 3. Optional EVE Metro Plug-In Connector (Once Approved on EVE Metro Discord) ---
-pub async fn fetch_evemetro_edges(api_url: &str, api_key: &str) -> Result<Vec<ShortcutEdge>, String> {
-    let url = api_url.trim();
-    if url.is_empty() {
-        return Ok(Vec::new());
+// --- 3. EVE Metro Authenticated API Connector (`POST /connections` with `x-api-key` + Entity IDs) ---
+
+fn build_evemetro_body(identity: &EveMetroIdentity) -> Result<(Value, String), String> {
+    let mut map = serde_json::Map::new();
+    let mut labels: Vec<String> = Vec::new();
+
+    if let Some(ref cid) = identity.character_id {
+        let c = cid.trim();
+        if !c.is_empty() && c != "0" {
+            map.insert("character_id".to_string(), Value::String(c.to_string()));
+            labels.push(format!("char={}", c));
+        }
     }
-    let client = build_client()?;
-    let mut req = client.get(url);
-    let key = api_key.trim();
-    if !key.is_empty() {
-        req = req.bearer_auth(key).header("X-API-Key", key);
+    if let Some(ref crp) = identity.corporation_id {
+        let c = crp.trim();
+        if !c.is_empty() && c != "0" {
+            map.insert("corporation_id".to_string(), Value::String(c.to_string()));
+            labels.push(format!("corp={}", c));
+        }
+    }
+    if let Some(ref aid) = identity.alliance_id {
+        let c = aid.trim();
+        if !c.is_empty() && c != "0" {
+            map.insert("alliance_id".to_string(), Value::String(c.to_string()));
+            labels.push(format!("ally={}", c));
+        }
     }
 
-    let resp = req
+    if map.is_empty() {
+        return Err(
+            "EVE Metro requires at least one Character, Corp, or Alliance ID to verify access. Log into EVE SSO or use 'Lookup IDs' in Integrations -> EVE Metro."
+                .to_string(),
+        );
+    }
+
+    Ok((Value::Object(map), labels.join(", ")))
+}
+
+async fn query_evemetro_raw(
+    api_url: &str,
+    api_key: &str,
+    identity: &EveMetroIdentity,
+) -> Result<(Vec<ShortcutEdge>, usize, String), String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Ok((Vec::new(), 0, String::new()));
+    }
+
+    let url = normalize_evemetro_url(api_url);
+    let (body_val, used_ids) = build_evemetro_body(identity)?;
+    let client = build_client()?;
+
+    let resp = client
+        .post(&url)
+        .header("x-api-key", key)
+        .header("Content-Type", "application/json")
+        .json(&body_val)
         .send()
         .await
         .map_err(|e| format!("EVE Metro API request failed: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("EVE Metro API returned HTTP {}", resp.status()));
-    }
-    let val: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("EVE Metro JSON parse error: {}", e))?;
 
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+
+    if !status.is_success() {
+        let api_err = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .or_else(|| v.get("message"))
+                    .and_then(|s| s.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| text.chars().take(140).collect());
+
+        return match status.as_u16() {
+            403 => Err(format!(
+                "EVE Metro rejected API key (HTTP 403: {}). Confirm on EVE Metro Discord that your x-api-key is active on {}.",
+                api_err, url
+            )),
+            400 => Err(format!(
+                "EVE Metro returned HTTP 400 ({}). Verify your Character / Corp / Alliance IDs ({}).",
+                api_err, used_ids
+            )),
+            _ => Err(format!("EVE Metro API returned HTTP {}: {}", status, api_err)),
+        };
+    }
+
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("EVE Metro JSON parse error ({}): {}", e, text.chars().take(120).collect::<String>()))?;
+
+    if val.get("access").and_then(|v| v.as_bool()) == Some(false) {
+        return Err(format!(
+            "EVE Metro API key accepted, but access=false for [{}]. Verify which Character, Corp, or Alliance holds your EVE Metro subscription.",
+            used_ids
+        ));
+    }
+
+    let (edges, pochven_count) = parse_evemetro_connections_json(&val);
+    Ok((edges, pochven_count, used_ids))
+}
+
+fn parse_evemetro_connections_json(val: &Value) -> (Vec<ShortcutEdge>, usize) {
     let arr = val
-        .as_array()
-        .or_else(|| val.get("connections").and_then(|v| v.as_array()))
+        .get("connections")
+        .and_then(|v| v.as_array())
+        .or_else(|| val.as_array())
         .or_else(|| val.get("signatures").and_then(|v| v.as_array()))
         .or_else(|| val.get("data").and_then(|v| v.as_array()));
 
     let Some(items) = arr else {
-        return Ok(Vec::new());
+        return (Vec::new(), 0);
     };
 
-    let mut edges = Vec::new();
+    let mut edges: Vec<ShortcutEdge> = Vec::new();
+    let mut seen_undirected: std::collections::HashSet<(i64, i64, String)> =
+        std::collections::HashSet::new();
+    let mut pochven_systems = 0usize;
+
     for item in items {
+        // Format A (Official eve-metro-api): nested connections[].systemEdges[]
+        if let Some(sys_edges) = item
+            .get("systemEdges")
+            .or_else(|| item.get("system_edges"))
+            .or_else(|| item.get("edges"))
+            .and_then(|v| v.as_array())
+        {
+            let from_id = json_i64(item, &["systemId", "system_id", "solarSystemId", "solar_system_id"])
+                .unwrap_or(0);
+            if from_id <= 0 {
+                continue;
+            }
+            let from_name = json_str(item, &["systemName", "system_name", "solarSystemName", "name"])
+                .unwrap_or_else(|| format!("Sys {}", from_id));
+            if is_pochven_system_name(&from_name) {
+                pochven_systems += 1;
+            }
+            let outer_size = json_str(item, &["shipSize", "ship_size", "max_ship_size"]).unwrap_or_default();
+
+            for edge in sys_edges {
+                let to_id = json_i64(
+                    edge,
+                    &[
+                        "solarSystemIdDst",
+                        "solar_system_id_dst",
+                        "systemIdDst",
+                        "target_system_id",
+                        "to_system_id",
+                        "out_system_id",
+                    ],
+                )
+                .unwrap_or(0);
+                if to_id <= 0 || to_id == from_id {
+                    continue;
+                }
+                let to_name = json_str(
+                    edge,
+                    &[
+                        "solarSystemNameDst",
+                        "solar_system_name_dst",
+                        "systemNameDst",
+                        "target_name",
+                        "to_system_name",
+                        "out_system_name",
+                    ],
+                )
+                .unwrap_or_else(|| format!("Sys {}", to_id));
+
+                let edge_source = json_str(edge, &["edgeSource", "edge_source", "source"])
+                    .unwrap_or_else(|| "trig-map".to_string());
+                let sig_in = json_str(edge, &["signatureSrc", "signature_src", "in_signature", "sig_in"])
+                    .unwrap_or_else(|| "—".to_string());
+                let sig_out = json_str(edge, &["signatureDst", "signature_dst", "out_signature", "sig_out"])
+                    .unwrap_or_else(|| "—".to_string());
+
+                let both_pochven =
+                    is_pochven_system_name(&from_name) && is_pochven_system_name(&to_name);
+                let src_low = edge_source.to_lowercase();
+                let is_pochven_gate = src_low.contains("gate")
+                    || (both_pochven && (sig_in == "—" || sig_in.is_empty()) && (sig_out == "—" || sig_out.is_empty()));
+
+                let dedup_sig = if is_pochven_gate {
+                    "GATE".to_string()
+                } else {
+                    let mut pair = [sig_in.to_uppercase(), sig_out.to_uppercase()];
+                    pair.sort();
+                    format!("{}:{}", pair[0], pair[1])
+                };
+                let key = (from_id.min(to_id), from_id.max(to_id), dedup_sig);
+                if !seen_undirected.insert(key) {
+                    continue;
+                }
+
+                let wh_type = if is_pochven_gate {
+                    "Pochven Gate".to_string()
+                } else {
+                    json_str(edge, &["wormholeType", "wormhole_type", "wh_type", "type"])
+                        .unwrap_or_else(|| format!("Pochven WH ({})", edge_source))
+                };
+
+                let raw_size = json_str(edge, &["shipSize", "ship_size", "max_ship_size", "size"])
+                    .unwrap_or_else(|| outer_size.clone());
+                let max_ship_size = if is_pochven_gate {
+                    "xl".to_string()
+                } else if !raw_size.is_empty() {
+                    normalize_ship_size(&raw_size)
+                } else {
+                    "large".to_string() // C729 / X450 / U372 allow up to Battleship/Orca
+                };
+
+                let mass_raw = json_str(edge, &["massStatus", "mass_status", "mass"])
+                    .unwrap_or_else(|| "stable".to_string())
+                    .to_lowercase();
+                let mass_status = if mass_raw.contains("crit") || mass_raw.contains("verge") {
+                    "critical".to_string()
+                } else if mass_raw.contains("destab") || mass_raw.contains("reduc") || mass_raw.contains("shrink") {
+                    "destabilized".to_string()
+                } else {
+                    "stable".to_string()
+                };
+
+                let life_raw = json_str(edge, &["lifetime", "timeStatus", "time_status", "status"])
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let is_eol = !is_pochven_gate
+                    && (edge
+                        .get("eol")
+                        .or_else(|| edge.get("isEol"))
+                        .or_else(|| edge.get("is_eol"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                        || life_raw.contains("eol")
+                        || life_raw.contains("crit"));
+
+                let rem_h = edge
+                    .get("remaining_hours")
+                    .or_else(|| edge.get("remainingHours"))
+                    .and_then(|v| v.as_f64());
+
+                edges.push(ShortcutEdge {
+                    source_tool: "EVE-METRO".to_string(),
+                    map_name: if is_pochven_gate {
+                        "Pochven Highway".to_string()
+                    } else {
+                        format!("EVE Metro ({})", edge_source)
+                    },
+                    from_system_id: from_id,
+                    from_system_name: from_name.clone(),
+                    to_system_id: to_id,
+                    to_system_name: to_name,
+                    sig_in,
+                    sig_out,
+                    wh_type,
+                    max_ship_size,
+                    mass_status,
+                    is_eol,
+                    remaining_hours: rem_h,
+                });
+            }
+            continue;
+        }
+
+        // Format B (Fallback): flat connection object
         let from_id = json_i64(
             item,
             &["in_system_id", "from_system_id", "source_system_id", "pochven_system_id"],
@@ -711,7 +1010,39 @@ pub async fn fetch_evemetro_edges(api_url: &str, api_key: &str) -> Result<Vec<Sh
             remaining_hours: rem_h,
         });
     }
+
+    (edges, pochven_systems)
+}
+
+pub async fn fetch_evemetro_edges(
+    api_url: &str,
+    api_key: &str,
+    identity: &EveMetroIdentity,
+) -> Result<Vec<ShortcutEdge>, String> {
+    let (edges, _, _) = query_evemetro_raw(api_url, api_key, identity).await?;
     Ok(edges)
+}
+
+pub async fn test_evemetro_connection(
+    api_url: &str,
+    api_key: &str,
+    identity: &EveMetroIdentity,
+) -> Result<EveMetroTestResult, String> {
+    if api_key.trim().is_empty() {
+        return Err("Paste your EVE Metro x-api-key first.".to_string());
+    }
+    let (edges, pochven_systems, used_ids) = query_evemetro_raw(api_url, api_key, identity).await?;
+    Ok(EveMetroTestResult {
+        ok: true,
+        access: true,
+        edge_count: edges.len(),
+        pochven_systems,
+        used_ids: used_ids.clone(),
+        message: format!(
+            "Connected to EVE Metro ({})! Access granted — {} Pochven systems, {} connections loaded.",
+            used_ids, pochven_systems, edges.len()
+        ),
+    })
 }
 
 /// Converts live EVE-Scout Thera & Turnur wormholes into unified `ShortcutEdge`s.

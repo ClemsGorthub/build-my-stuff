@@ -133,6 +133,8 @@ pub fn run() {
             fc::commands::get_apps_script_template,
             fc::commands::test_google_sheet_bridge,
             fc::commands::export_deep_audit_to_sheet,
+            fc::commands::test_evemetro_bridge,
+            fc::commands::lookup_eve_character_ids,
             fc::commands::fetch_nexum_maps,
             fc::commands::get_shortcut_summary,
             fc::commands::sync_shortcuts_now,

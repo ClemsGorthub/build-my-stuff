@@ -1,12 +1,17 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::task::JoinSet;
 
-use super::db::{BlueStandingsPool, CachedRegion, CachedSystem, RecordedHub, ScoutObservation};
-use super::integrations::{edge_allowed_for_fleet, is_kspace_system_id, ShortcutEdge};
+use super::db::{
+    self, BlueStandingsPool, CachedKillmailSummary, CachedKmAttacker, CachedKmItem, CachedRegion,
+    CachedSystem, CachedTypeMeta, RecordedHub, ScoutObservation,
+};
+use super::integrations::{edge_allowed_for_fleet, is_kspace_system_id, is_pochven_system_name, is_routable_kspace_node, ShortcutEdge};
 use super::intel_chat::IntelChatReport;
 
 const USER_AGENT: &str = "EVE-FC-Target-Priority-Overlay/0.8.0 (Deep Recon & Scouting)";
@@ -248,14 +253,18 @@ pub struct DeltaStatusView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoctrineCompRow {
     pub label: String,
-    pub tier: String, // "HD MAINLINE" | "MAINLINE" | "HD QRF" | "QRF"
+    pub tier: String, // "HD DOCTRINE" | "MAINLINE" | "HD STANDING" | "STANDING" | "HD QRF" | "QRF"
     pub engagements: usize,
     #[serde(default)]
     pub hd_engagements: usize,
     pub avg_alliance_pilots: f64,
     pub top_hulls: Vec<NameCount>,
     #[serde(default)]
+    pub logi_hulls: Vec<NameCount>,
+    #[serde(default)]
     pub support_hulls: Vec<NameCount>,
+    #[serde(default)]
+    pub fit_fingerprint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +278,8 @@ pub struct CoalitionWingRow {
 pub struct DeepAuditReport {
     #[serde(default)]
     pub audit_scope: String, // "SYSTEM" | "ALLIANCE"
+    #[serde(default)]
+    pub audit_mode: String,  // "quick" | "deep" | "system"
     #[serde(default)]
     pub compiler_version: u32,
     pub system_id: i64,
@@ -295,7 +306,7 @@ pub struct DeepAuditReport {
     pub limitations: Vec<String>,
     pub scout_checklist: Vec<String>,
     pub killmails: Vec<AuditedKillmailRow>,
-    // Alliance Doctrine & QRF Compiler extensions
+    // Alliance Doctrine & QRF Compiler extensions (v3)
     #[serde(default)]
     pub alliance_kills_count: usize,
     #[serde(default)]
@@ -307,6 +318,8 @@ pub struct DeepAuditReport {
     #[serde(default)]
     pub mainline_hulls: Vec<NameCount>,
     #[serde(default)]
+    pub logi_hulls: Vec<NameCount>,
+    #[serde(default)]
     pub support_logi_hulls: Vec<NameCount>,
     #[serde(default)]
     pub krab_loss_hulls: Vec<NameCount>,
@@ -316,6 +329,10 @@ pub struct DeepAuditReport {
     pub coalition_wings: Vec<CoalitionWingRow>,
     #[serde(default)]
     pub active_hotspots: Vec<NameCount>,
+    #[serde(default)]
+    pub km_cache_hits: usize,
+    #[serde(default)]
+    pub home_regions_count: usize,
     #[serde(default)]
     pub cached_from_db: bool,
 }
@@ -427,11 +444,25 @@ struct EsiKillmailFull {
 }
 
 #[derive(Debug, Deserialize)]
+struct EsiKmItem {
+    item_type_id: i64,
+    flag: i64,
+}
+
+#[derive(Debug, Deserialize)]
 struct EsiKmVictim {
     character_id: Option<i64>,
     corporation_id: Option<i64>,
     alliance_id: Option<i64>,
     ship_type_id: Option<i64>,
+    items: Option<Vec<EsiKmItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EsiTypeDetail {
+    type_id: i64,
+    name: String,
+    group_id: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2328,7 +2359,8 @@ pub async fn run_system_deep_audit(sys: &CachedSystem) -> Result<DeepAuditReport
 
     Ok(DeepAuditReport {
         audit_scope: "SYSTEM".to_string(),
-        compiler_version: 2,
+        audit_mode: "system".to_string(),
+        compiler_version: 3,
         system_id: sys.system_id,
         system_name: sys.system_name.clone(),
         retrieved_utc: format_utc_datetime(now),
@@ -2358,11 +2390,14 @@ pub async fn run_system_deep_audit(sys: &CachedSystem) -> Result<DeepAuditReport
         hd_core_hulls: Vec::new(),
         qrf_hulls: Vec::new(),
         mainline_hulls: Vec::new(),
+        logi_hulls: Vec::new(),
         support_logi_hulls: Vec::new(),
         krab_loss_hulls: Vec::new(),
         doctrine_comps: Vec::new(),
         coalition_wings: Vec::new(),
         active_hotspots: Vec::new(),
+        km_cache_hits: 0,
+        home_regions_count: 0,
         cached_from_db: false,
     })
 }
@@ -2764,12 +2799,12 @@ pub fn find_kspace_bridges(
         if !edge_allowed_for_fleet(e, fleet_ship_size, skip_crit_eol) {
             continue;
         }
-        if is_kspace_system_id(e.from_system_id) {
+        if is_routable_kspace_node(e.from_system_id, &e.from_system_name) {
             kspace_nodes
                 .entry(e.from_system_id)
                 .or_insert_with(|| e.from_system_name.clone());
         }
-        if is_kspace_system_id(e.to_system_id) {
+        if is_routable_kspace_node(e.to_system_id, &e.to_system_name) {
             kspace_nodes
                 .entry(e.to_system_id)
                 .or_insert_with(|| e.to_system_name.clone());
@@ -2814,8 +2849,13 @@ pub fn find_kspace_bridges(
         queue.push_back((start_id, Vec::new()));
 
         while let Some((curr_id, path)) = queue.pop_front() {
-            if path.len() >= 6 {
-                continue; // Cap deep chains at 6 wormhole hops
+            let in_pochven = path
+                .last()
+                .map(|s| is_pochven_system_name(&s.to_system_name))
+                .unwrap_or(false);
+            let max_depth = if in_pochven { 10 } else { 6 };
+            if path.len() >= max_depth {
+                continue; // Cap standard WH chains at 6 hops, Pochven highway transits at 10 hops
             }
             if let Some(neighbors) = adj.get(&curr_id) {
                 for step in neighbors {
@@ -2825,7 +2865,9 @@ pub fn find_kspace_bridges(
                     let mut next_path = path.clone();
                     next_path.push(step.clone());
 
-                    if is_kspace_system_id(step.to_system_id) && step.to_system_id != start_id {
+                    if is_routable_kspace_node(step.to_system_id, &step.to_system_name)
+                        && step.to_system_id != start_id
+                    {
                         let source_label = next_path
                             .first()
                             .map(|s| s.source_tool.clone())
@@ -3504,7 +3546,7 @@ pub async fn resolve_alliance_identity(alliance_query: &str) -> Result<(i64, Str
 }
 
 fn is_non_combat_hull_id(ship_id: i64) -> bool {
-    // Capsules (670, 33328) and rookie corvettes/shuttles
+    // Capsules (670, 33328) and common rookie corvettes/shuttles
     matches!(
         ship_id,
         670 | 33328 | 672 | 11129 | 11132 | 11134 | 21097 | 27299 | 29266 | 30842
@@ -3533,95 +3575,363 @@ enum HullDoctrineRole {
     KrabIndy,
 }
 
-/// Classifies an EVE hull name so mainline/HD DPS ships (HACs, T3Cs, BCs, BSs, Capitals)
-/// are separated cleanly from tackle/interdictor/scout noise and logistics wings.
-fn classify_hull_role(name: &str) -> HullDoctrineRole {
+/// Classifies an EVE hull using official CCP ESI `group_id` first, with name-based refinement
+/// for T1 Logistics/EWAR Cruisers and pure PVE ratting hulls.
+fn classify_hull_role_by_group(group_id: i64, name: &str) -> Option<HullDoctrineRole> {
     let n = name.trim().to_lowercase();
+    if n.is_empty() || is_non_combat_hull_name(&n) {
+        return None;
+    }
 
-    // 1. Combat Capitals (Dreads, Lancers, Carriers, Supercarriers, Titans)
-    const CAPITALS: &[&str] = &[
+    // 0. Non-combat groups (Capsule=29, Shuttle=31, Corvette=237, Prototype Exploration=1022, Structures/Deployables)
+    if matches!(group_id, 29 | 31 | 237 | 1022 | 365 | 1246 | 1247 | 1250 | 1404 | 1406 | 1408 | 1657 | 4712 | 4744) {
+        return None;
+    }
+
+    // 1. Combat Capitals (Dread=485, Lancer Dread=4594, Carrier=547, Supercarrier=659, Titan=30)
+    if matches!(group_id, 485 | 4594 | 547 | 659 | 30) {
+        return Some(HullDoctrineRole::Capital);
+    }
+
+    // 2. Logistics (Logi Cruiser=832, Logi Frigate=1527, FAX=1538) + T1 Logi Cruisers/Frigs
+    if matches!(group_id, 832 | 1527 | 1538)
+        || matches!(
+            n.as_str(),
+            "osprey" | "scythe" | "augoror" | "exequror" | "rodiva"
+                | "bantam" | "burst" | "inquisitor" | "navitas"
+        )
+    {
+        return Some(HullDoctrineRole::Logi);
+    }
+
+    // 3. Industrial / Mining / Hauling groups + pure PVE ratting staples (excluded from Fleet Doctrine DPS)
+    if matches!(group_id, 28 | 380 | 463 | 513 | 543 | 883 | 902 | 941 | 1202 | 1283)
+        || matches!(
+            n.as_str(),
+            "ishtar" | "gila" | "vexor" | "vexor navy issue" | "myrmidon" | "myrmidon navy issue"
+                | "praxis" | "rattlesnake" | "dominix" | "dominix navy issue"
+                | "stormbringer" | "thunderchild"
+        )
+    {
+        return Some(HullDoctrineRole::KrabIndy);
+    }
+
+    // 4. Tackle, Dictors, HICs, Recons, Command/Tactical Destroyers, Bombers, EWAR, Scouts, Monitor, Frigs & Destros
+    if matches!(
+        group_id,
+        831 | 541 | 894 | 833 | 906 | 1534 | 1305 | 893 | 830 | 834 | 1972 | 324 | 25 | 420
+    ) || matches!(
+        n.as_str(),
+        "blackbird" | "celestis" | "arbitrator" | "bellicose" | "monitor"
+    ) {
+        return Some(HullDoctrineRole::TackleSupport);
+    }
+
+    // 5. Core Fleet DPS (HAC=358, T3C=963, Combat BC=419, Attack BC=1201, Battleship=27,
+    //    Command Ship=540, Marauder=900, Black Ops=898, Combat Cruiser=26)
+    if matches!(group_id, 358 | 963 | 419 | 1201 | 27 | 540 | 900 | 898 | 26) {
+        return Some(HullDoctrineRole::CoreDps);
+    }
+
+    // Fallback when group_id == 0 (if ESI type lookup failed)
+    classify_hull_role_fallback_name(&n)
+}
+
+fn classify_hull_role_fallback_name(n: &str) -> Option<HullDoctrineRole> {
+    const CAPS: &[&str] = &[
         "revelation", "revelation navy issue", "phoenix", "phoenix navy issue",
         "moros", "moros navy issue", "naglfar", "naglfar fleet issue",
-        "zirnitra", "bane", "karura", "hubris", "valravn", "vehement",
-        "chemosh", "caiman", "dagon",
+        "zirnitra", "bane", "karura", "hubris", "valravn",
         "archon", "chimera", "thanatos", "nidhoggur",
-        "aeon", "wyvern", "nyx", "hel", "revenant", "vendetta",
-        "avatar", "leviathan", "erebus", "ragnarok", "vanquisher", "molok", "komodo", "azariel",
+        "aeon", "wyvern", "nyx", "hel", "avatar", "leviathan", "erebus", "ragnarok",
     ];
-    if CAPITALS.iter().any(|&c| c == n) {
-        return HullDoctrineRole::Capital;
+    if CAPS.iter().any(|&c| c == n) {
+        return Some(HullDoctrineRole::Capital);
     }
-
-    // 2. Logistics (Subcap Logi Cruisers/Frigs + Force Auxiliaries)
     const LOGI: &[&str] = &[
-        "basilisk", "scimitar", "guardian", "oneiros",
-        "osprey", "scythe", "augoror", "exequror",
-        "rodiva", "zarmazd", "kirin", "scalpel", "deacon", "thalia",
-        "bantam", "burst", "inquisitor", "navitas",
-        "apostle", "minokawa", "lif", "ninazu", "loggerhead", "rabisu", "etana",
+        "basilisk", "scimitar", "guardian", "oneiros", "zarmazd",
+        "kirin", "scalpel", "deacon", "thalia", "apostle", "minokawa", "lif", "ninazu",
     ];
     if LOGI.iter().any(|&c| c == n) {
-        return HullDoctrineRole::Logi;
+        return Some(HullDoctrineRole::Logi);
     }
-
-    // 3. Tackle, Interceptors, Dictors, HICs, Recons, Command Destroyers, Bombers, EWAR, Scouts, Monitor
-    const TACKLE_SUPPORT: &[&str] = &[
-        // Interceptors
+    const TACKLE: &[&str] = &[
         "stiletto", "malediction", "ares", "crow", "claw", "taranis", "crusader", "raptor",
-        // Interdictors & HICs
         "sabre", "eris", "flycatcher", "heretic", "onyx", "broadsword", "phobos", "devoter",
-        // Command Destroyers & T3Ds
-        "bifrost", "pontifex", "stork", "magus", "draugur",
-        "jackdaw", "hecate", "confessor", "svipul",
-        // Recons & EWAR
+        "bifrost", "pontifex", "stork", "magus", "draugur", "jackdaw", "hecate", "confessor", "svipul",
         "huginn", "rapier", "lachesis", "arazu", "falcon", "rook", "curse", "pilgrim",
-        "hyena", "keres", "kitsune", "sentinel", "maulus", "maulus navy issue",
-        "crucifier", "crucifier navy issue", "griffin", "griffin navy issue",
-        "vigil", "vigil fleet issue", "blackbird", "celestis", "arbitrator", "bellicose",
-        // Covert Ops, Bombers & FC ship
-        "cheetah", "buzzard", "helios", "anathema", "pacifier", "astero",
-        "manticore", "nemesis", "purifier", "hound", "monitor",
-        // Assault Frigs & T1/Navy Frigs & T1/Navy Destroyers (frequently whore on every KM)
-        "retribution", "vengeance", "harpy", "hawk", "ishkur", "enyo", "jaguar", "wolf", "nergal",
-        "atron", "slasher", "condor", "executioner", "tristan", "incursus", "rifter", "merlin",
-        "punisher", "tormentor", "kestrel", "breacher", "probe", "heron", "imicus", "magnate",
-        "probe fleet issue", "heron navy issue", "imicus navy issue", "magnate navy issue",
-        "federation navy comet", "imperial navy slicer", "republic fleet firetail",
-        "caldari navy hookbill", "worm", "garmur", "dramiel", "daredevil", "succubus", "cruor",
-        "thrasher", "catalyst", "coercer", "cormorant", "algos", "dragoon", "corax", "talwar",
-        "thrasher fleet issue", "catalyst navy issue", "coercer navy issue", "cormorant navy issue",
-        "kikimora", "mekubal", "mamba", "sunesis",
+        "hyena", "keres", "kitsune", "sentinel", "retribution", "vengeance", "harpy", "hawk",
+        "manticore", "nemesis", "purifier", "hound", "cheetah", "buzzard", "helios", "anathema",
+        "kikimora", "thrasher", "catalyst", "cormorant", "coercer",
     ];
-    if TACKLE_SUPPORT.iter().any(|&c| c == n) {
-        return HullDoctrineRole::TackleSupport;
+    if TACKLE.iter().any(|&c| c == n) {
+        return Some(HullDoctrineRole::TackleSupport);
+    }
+    Some(HullDoctrineRole::CoreDps)
+}
+
+/// Returns true for heavy/specialized hull classes (Capitals, BLOPS, Marauders, Strategic Cruisers)
+/// which qualify as a Formed Doctrine at >= 3 unique pilots per battle (vs >= 5 for standard subcaps).
+fn is_heavy_doctrine_class(group_id: i64, name: &str) -> bool {
+    if matches!(group_id, 485 | 4594 | 547 | 659 | 30 | 898 | 900 | 963) {
+        return true;
+    }
+    let n = name.to_lowercase();
+    matches!(
+        n.as_str(),
+        "legion" | "tengu" | "loki" | "proteus"
+            | "paladin" | "vargur" | "golem" | "kronos"
+            | "redeemer" | "sin" | "panther" | "widow" | "marshal"
+    )
+}
+
+/// Resolves ESI `group_id` + official name for any ship type IDs missing from `eve_type_meta`,
+/// permanently caching them in `fc_intel.db`.
+async fn ensure_ship_type_meta(
+    client: &Client,
+    conn_mutex: &Mutex<Connection>,
+    ship_ids: &[i64],
+) -> HashMap<i64, CachedTypeMeta> {
+    let unique: Vec<i64> = ship_ids
+        .iter()
+        .copied()
+        .filter(|id| *id > 0)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut meta_map = {
+        conn_mutex
+            .lock()
+            .ok()
+            .map(|c| db::load_type_meta_batch(&c, &unique))
+            .unwrap_or_default()
+    };
+
+    let missing: Vec<i64> = unique
+        .into_iter()
+        .filter(|id| !meta_map.contains_key(id))
+        .collect();
+
+    if missing.is_empty() {
+        return meta_map;
     }
 
-    // 4. Krabbing / Mining / Hauling Hulls (still shown in Losses / Krabs, excluded from leading Fleet Doctrine titles)
-    const KRAB_INDY: &[&str] = &[
-        "ishtar", "gila", "vexor", "vexor navy issue", "myrmidon", "myrmidon navy issue",
-        "praxis", "rattlesnake", "dominix", "dominix navy issue", "stormbringer", "thunderchild",
-        "rorqual", "orca", "porpoise", "hulk", "mackinaw", "skiff", "covetor", "retriever",
-        "procurer", "venture", "prospect", "endurance", "epithal", "nereus", "badger", "tayra",
-        "bestower", "sigil", "wreathe", "hoarder", "mammoth", "iteron mark v", "kryos", "miasmos",
-        "prowler", "prorator", "crane", "viator", "mastodon", "impel", "bustard", "occator",
-        "charon", "obelisk", "fenrir", "providence", "rhea", "anshar", "nomad", "ark",
-        "bowhead", "avalanche", "squall", "deluge", "torrent", "noctis", "paladin", "vargur",
-        "golem", "kronos",
-    ];
-    // Note: Marauders (Paladin/Vargur/Golem/Kronos) are frequently used in BOTH krabbing AND Home Defense QRF!
-    // Keep Marauders as CoreDps on kills so HD Marauder drops show up, while pure PVE/Indy hulls stay KrabIndy.
-    if matches!(n.as_str(), "paladin" | "vargur" | "golem" | "kronos") {
-        return HullDoctrineRole::CoreDps;
-    }
-    if KRAB_INDY.iter().any(|&c| c == n) {
-        return HullDoctrineRole::KrabIndy;
+    let mut newly_fetched: Vec<CachedTypeMeta> = Vec::new();
+    for (b_idx, chunk) in missing.chunks(8).enumerate() {
+        if b_idx > 0 {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+        }
+        let mut set = JoinSet::new();
+        for &tid in chunk {
+            let cl = client.clone();
+            set.spawn(async move {
+                let url = format!(
+                    "https://esi.evetech.net/latest/universe/types/{}/?datasource=tranquility",
+                    tid
+                );
+                if let Ok(r) = cl.get(&url).send().await {
+                    if r.status().is_success() {
+                        if let Ok(td) = r.json::<EsiTypeDetail>().await {
+                            return Some(CachedTypeMeta {
+                                type_id: td.type_id,
+                                type_name: td.name,
+                                group_id: td.group_id,
+                                group_name: String::new(),
+                            });
+                        }
+                    }
+                }
+                None
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(item)) = res {
+                meta_map.insert(item.type_id, item.clone());
+                newly_fetched.push(item);
+            }
+        }
     }
 
-    // 5. Everything else (HACs: Cerberus/Muninn/Eagle/Zealot/Sacrilege/Deimos/Vagabond,
-    //    T3Cs: Legion/Tengu/Loki/Proteus, BCs: Ferox/Drake Navy Issue/Hurricane/Cyclone/Harbinger/Brutix/Drekavac,
-    //    BSs: Nightmare/Maelstrom/Barghest/Machariel/Tempest/Typhoon/Raven/Megathron/Apocalypse/Rokh/Abaddon/Bhaalgorn/Leshak,
-    //    Command Ships, Navy Cruisers, Pirate Cruisers) -> Core Doctrine DPS
-    HullDoctrineRole::CoreDps
+    if !newly_fetched.is_empty() {
+        if let Ok(conn) = conn_mutex.lock() {
+            let _ = db::upsert_type_meta_batch(&conn, &newly_fetched);
+        }
+    }
+
+    meta_map
+}
+
+/// Checks if a killmail item slot flag is a fitted slot (Low 11-18, Mid 19-26, High 27-34, Rig 92-99, Subsystem 125-132).
+fn is_fitted_slot_flag(flag: i64) -> bool {
+    (11..=34).contains(&flag) || (92..=99).contains(&flag) || (125..=132).contains(&flag)
+}
+
+/// Converts a raw ESI killmail into a compact `CachedKillmailSummary` (storing only fitted items & attacker metadata).
+fn esi_km_to_cached_summary(
+    km: &EsiKillmailFull,
+    total_value_isk: f64,
+    is_solo: bool,
+) -> CachedKillmailSummary {
+    let ep = parse_iso_utc_to_epoch(&km.killmail_time).unwrap_or(0);
+    let (v_ally, v_corp, v_char, v_ship, fit_items) = match &km.victim {
+        Some(v) => {
+            let items = v
+                .items
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .filter(|it| is_fitted_slot_flag(it.flag))
+                        .map(|it| CachedKmItem {
+                            item_type_id: it.item_type_id,
+                            flag: it.flag,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                v.alliance_id.unwrap_or(0),
+                v.corporation_id.unwrap_or(0),
+                v.character_id.unwrap_or(0),
+                v.ship_type_id.unwrap_or(0),
+                items,
+            )
+        }
+        None => (0, 0, 0, 0, Vec::new()),
+    };
+
+    let attackers = km
+        .attackers
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .map(|a| CachedKmAttacker {
+                    char_id: a.character_id.unwrap_or(0),
+                    corp_id: a.corporation_id.unwrap_or(0),
+                    alliance_id: a.alliance_id.unwrap_or(0),
+                    ship_type_id: a.ship_type_id.unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    CachedKillmailSummary {
+        killmail_id: km.killmail_id,
+        timestamp_epoch: ep,
+        solar_system_id: km.solar_system_id.unwrap_or(0),
+        total_value_isk,
+        is_solo,
+        victim_alliance_id: v_ally,
+        victim_corp_id: v_corp,
+        victim_char_id: v_char,
+        victim_ship_type_id: v_ship,
+        fit_items,
+        attackers,
+    }
+}
+
+/// Fetches a batch of killmails using the incremental `alliance_km_cache` first,
+/// only requesting missing killmail IDs from CCP ESI and caching them permanently.
+async fn fetch_or_load_killmails<F>(
+    client: &Client,
+    conn_mutex: &Mutex<Connection>,
+    candidates: &[(i64, String, f64, bool)],
+    now: i64,
+    phase_label: &str,
+    on_progress: &mut F,
+) -> (Vec<CachedKillmailSummary>, usize)
+where
+    F: FnMut(usize, usize, &str),
+{
+    let ids: Vec<i64> = candidates.iter().map(|c| c.0).collect();
+    let cached_map = {
+        conn_mutex
+            .lock()
+            .ok()
+            .map(|c| db::load_cached_killmails(&c, &ids))
+            .unwrap_or_default()
+    };
+
+    let mut out: Vec<CachedKillmailSummary> = Vec::with_capacity(candidates.len());
+    let mut to_fetch: Vec<(i64, String, f64, bool)> = Vec::new();
+    let mut cache_hits = 0usize;
+
+    for cand in candidates {
+        if let Some(hit) = cached_map.get(&cand.0) {
+            out.push(hit.clone());
+            cache_hits += 1;
+        } else {
+            to_fetch.push(cand.clone());
+        }
+    }
+
+    let total_target = candidates.len();
+    let mut completed = cache_hits;
+    on_progress(completed, total_target, phase_label);
+
+    if to_fetch.is_empty() {
+        return (out, cache_hits);
+    }
+
+    let mut newly_fetched: Vec<CachedKillmailSummary> = Vec::with_capacity(to_fetch.len());
+
+    for (batch_idx, chunk) in to_fetch.chunks(6).enumerate() {
+        if batch_idx > 0 {
+            tokio::time::sleep(Duration::from_millis(85)).await;
+        }
+        let mut set = JoinSet::new();
+        for (km_id, hash, val_isk, is_solo) in chunk {
+            let cl = client.clone();
+            let km_id = *km_id;
+            let hash = hash.clone();
+            let val_isk = *val_isk;
+            let is_solo = *is_solo;
+            set.spawn(async move {
+                let url = format!(
+                    "https://esi.evetech.net/latest/killmails/{}/{}/?datasource=tranquility",
+                    km_id, hash
+                );
+                for attempt in 0..2 {
+                    if let Ok(r) = cl.get(&url).send().await {
+                        if r.status().is_success() {
+                            if let Ok(km) = r.json::<EsiKillmailFull>().await {
+                                return Some(esi_km_to_cached_summary(&km, val_isk, is_solo));
+                            }
+                            return None;
+                        } else if r.status().as_u16() == 429 && attempt == 0 {
+                            let wait = r
+                                .headers()
+                                .get("retry-after")
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .unwrap_or(2)
+                                .clamp(1, 8);
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                None
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(item)) = res {
+                newly_fetched.push(item.clone());
+                out.push(item);
+            }
+        }
+        completed = (completed + chunk.len()).min(total_target);
+        on_progress(completed, total_target, phase_label);
+    }
+
+    if !newly_fetched.is_empty() {
+        if let Ok(conn) = conn_mutex.lock() {
+            let _ = db::upsert_cached_killmails(&conn, &newly_fetched, now);
+        }
+    }
+
+    (out, cache_hits)
 }
 
 /// Spreads `target_count` picks evenly across a time-ordered killmail candidate list,
@@ -3651,25 +3961,220 @@ fn spread_sample_killmails(
     picked
 }
 
-/// On-Demand **Full Alliance Doctrine, Home Defense & Coalition Wing Compiler (v2)**:
-/// - Paginates up to 5 pages of zKillboard `/kills/` (up to 1,000 kills) + 1 page of `/losses/` (up to 200 losses)
-/// - Spread-samples ~120 non-solo PvP kills across the full multi-day/week span + ~25 high-value losses
-/// - Resolves all hull, alliance, and system names in bulk BEFORE clustering
-/// - Separates **Core DPS / Capitals** from **Tackle / Support / Logi** so interceptors/dictors never hijack doctrine names
-/// - Cross-references ESI `sov_alliance_map` to tag **Home Defense (HD)** vs away deployments
-/// - Extracts **Coalition / Allied Support Wings** fighting alongside the alliance on the same grids
-pub async fn run_alliance_deep_audit_with_progress<F>(
+/// Builds a concise Tank / Propulsion / Primary Weapon fingerprint per hull from alliance loss fittings.
+fn build_hull_fit_fingerprints(
+    losses_by_hull: &HashMap<i64, Vec<&Vec<CachedKmItem>>>,
+    item_name_map: &HashMap<i64, String>,
+) -> HashMap<i64, String> {
+    let mut out = HashMap::new();
+
+    for (&ship_id, loss_fits) in losses_by_hull {
+        if loss_fits.is_empty() {
+            continue;
+        }
+        let mut shield_votes = 0usize;
+        let mut armor_votes = 0usize;
+        let mut hull_votes = 0usize;
+        let mut mwd_votes = 0usize;
+        let mut ab_votes = 0usize;
+        let mut mjd_votes = 0usize;
+        let mut weapon_counts: HashMap<String, usize> = HashMap::new();
+        let mut valid_fits = 0usize;
+
+        for items in loss_fits {
+            if items.is_empty() {
+                continue;
+            }
+            valid_fits += 1;
+            let mut has_shield = false;
+            let mut has_armor = false;
+            let mut has_hull = false;
+            let mut has_mwd = false;
+            let mut has_ab = false;
+            let mut has_mjd = false;
+            let mut ship_weapons: HashMap<String, usize> = HashMap::new();
+
+            for it in *items {
+                let Some(nm) = item_name_map.get(&it.item_type_id) else {
+                    continue;
+                };
+                let low = nm.to_lowercase();
+
+                // Tank detection (Mid/Low/Rig)
+                if low.contains("shield extender")
+                    || low.contains("shield booster")
+                    || low.contains("shield hardener")
+                    || low.contains("multispectrum shield")
+                    || low.contains("core defense field")
+                    || low.contains("shield resistance")
+                    || low.contains("shield flux")
+                    || low.contains("shield power relay")
+                    || low.contains("shield amplifier")
+                    || low.contains("shield recharger")
+                {
+                    has_shield = true;
+                }
+                if low.contains("armor plate")
+                    || low.contains("rolled tungsten")
+                    || low.contains("1600mm")
+                    || low.contains("800mm")
+                    || low.contains("400mm")
+                    || low.contains("armor repairer")
+                    || low.contains("energized")
+                    || low.contains("multispectrum coating")
+                    || low.contains("trimark")
+                    || low.contains("armor hardener")
+                    || low.contains("reactive armor")
+                    || low.contains("ancillary armor")
+                    || low.contains("layered plating")
+                {
+                    has_armor = true;
+                }
+                if low.contains("reinforced bulkhead") || low.contains("transverse bulkhead") {
+                    has_hull = true;
+                }
+
+                // Prop detection (Mid slots 19..=26)
+                if (19..=26).contains(&it.flag) {
+                    if low.contains("microwarpdrive") {
+                        has_mwd = true;
+                    } else if low.contains("afterburner") {
+                        has_ab = true;
+                    } else if low.contains("micro jump drive") {
+                        has_mjd = true;
+                    }
+                }
+
+                // Primary weapon / main high-slot module (High slots 27..=34)
+                if (27..=34).contains(&it.flag) {
+                    let is_utility = low.contains("probe launcher")
+                        || low.contains("cloaking")
+                        || low.contains("cynosural")
+                        || low.contains("salvager")
+                        || low.contains("tractor")
+                        || low.contains("command burst")
+                        || low.contains("bastion")
+                        || low.contains("siege")
+                        || low.contains("triage")
+                        || low.contains("networked sensor")
+                        || low.contains("smartbomb")
+                        || low.contains("neutralizer")
+                        || low.contains("nosferatu")
+                        || low.contains("link")
+                        || low.contains("interdiction")
+                        || low.contains("auto targeting");
+                    if !is_utility {
+                        *ship_weapons.entry(nm.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+
+            if has_shield {
+                shield_votes += 1;
+            }
+            if has_armor {
+                armor_votes += 1;
+            }
+            if has_hull && !has_shield && !has_armor {
+                hull_votes += 1;
+            }
+            if has_mwd {
+                mwd_votes += 1;
+            }
+            if has_ab {
+                ab_votes += 1;
+            }
+            if has_mjd {
+                mjd_votes += 1;
+            }
+
+            // Pick the primary weapon on this individual ship (count once per ship loss)
+            if let Some((wname, _)) = ship_weapons.into_iter().max_by_key(|(_, c)| *c) {
+                *weapon_counts.entry(wname).or_insert(0) += 1;
+            }
+        }
+
+        if valid_fits == 0 {
+            continue;
+        }
+
+        let mut parts: Vec<String> = Vec::new();
+        if shield_votes > armor_votes && shield_votes > 0 {
+            parts.push("Shield".to_string());
+        } else if armor_votes > 0 {
+            parts.push("Armor".to_string());
+        } else if hull_votes > 0 {
+            parts.push("Hull".to_string());
+        }
+
+        if mwd_votes > ab_votes && mwd_votes > 0 {
+            parts.push(if mjd_votes * 2 >= valid_fits {
+                "MWD+MJD".to_string()
+            } else {
+                "MWD".to_string()
+            });
+        } else if ab_votes > 0 {
+            parts.push(if mjd_votes * 2 >= valid_fits {
+                "AB+MJD".to_string()
+            } else {
+                "AB".to_string()
+            });
+        } else if mjd_votes > 0 {
+            parts.push("MJD".to_string());
+        }
+
+        if let Some((top_w, _)) = weapon_counts.into_iter().max_by_key(|(_, c)| *c) {
+            parts.push(top_w);
+        }
+
+        if !parts.is_empty() {
+            out.insert(
+                ship_id,
+                format!(
+                    "{} ({} loss{})",
+                    parts.join(" • "),
+                    valid_fits,
+                    if valid_fits == 1 { "" } else { "es" }
+                ),
+            );
+        }
+    }
+
+    out
+}
+
+/// On-Demand **v3 Full Alliance Doctrine, Fit Fingerprinting, Two-Pass Battle Expansion & Coalition Compiler**:
+/// - Supports `"quick"` (~15s: 5 kill pages + 2 loss pages, 120 Pass-1 + 30 Pass-2 KMs)
+///   and `"deep"` (~45-60s first run, ~5-10s cached: 10 kill pages + 5 loss pages, 250 Pass-1 + 100 Pass-2 KMs)
+/// - Uses permanent SQLite `eve_type_meta` (CCP ESI `group_id`) + incremental `alliance_km_cache`
+/// - Reconstructs `(system_id, 30-min)` battles pairing kills AND losses so Logi wings & Fit Fingerprints attach to doctrines
+/// - Applies Formed Doctrine Rule (`>= 5` same hull, or `>= 3` for Caps/BLOPS/Marauders/T3Cs), separating Standing/Kitchen Sink
+/// - Computes Regional Home Defense (HD) footprint (`>= 3` sov systems in region OR recorded hub)
+/// - Applies Friend-vs-Foe Coalition Wing filter (<10% hostile ratio on alliance losses)
+#[allow(clippy::too_many_arguments)]
+pub async fn run_alliance_deep_audit_v3<F>(
+    conn_mutex: &Mutex<Connection>,
     alliance_id: i64,
     alliance_name: &str,
     ticker: &str,
+    audit_mode: &str, // "quick" | "deep"
     sov_alliance_map: &HashMap<i64, i64>,
+    recorded_hubs: &[RecordedHub],
     mut on_progress: F,
 ) -> Result<DeepAuditReport, String>
 where
-    F: FnMut(usize, usize),
+    F: FnMut(usize, usize, &str),
 {
     let client = build_client()?;
     let now = now_epoch();
+    let is_deep = audit_mode.eq_ignore_ascii_case("deep");
+    let clean_mode = if is_deep { "deep" } else { "quick" };
+
+    let kill_pages_max: usize = if is_deep { 10 } else { 5 };
+    let loss_pages_max: usize = if is_deep { 5 } else { 2 };
+    let pass1_kills_target: usize = if is_deep { 180 } else { 90 };
+    let pass1_losses_target: usize = if is_deep { 70 } else { 30 };
+    let pass2_expand_cap: usize = if is_deep { 100 } else { 30 };
 
     let display_title = if ticker.is_empty() {
         alliance_name.to_string()
@@ -3677,16 +4182,18 @@ where
         format!("{} [{}]", alliance_name, ticker)
     };
 
-    // 1. Multi-page zKillboard fetch: up to 5 pages of /kills/ + 1 page of /losses/
+    // 1. Multi-page zKillboard scrape: /kills/ + /losses/
     let mut seen_ids: HashSet<i64> = HashSet::new();
     let mut kill_candidates: Vec<(i64, String, f64, bool)> = Vec::new();
     let mut loss_candidates: Vec<(i64, String, f64, bool)> = Vec::new();
     let mut npc_excluded = 0usize;
     let mut solo_count = 0usize;
 
-    for page in 1..=5usize {
+    on_progress(0, kill_pages_max + loss_pages_max, "Scanning zKillboard pages");
+
+    for page in 1..=kill_pages_max {
         if page > 1 {
-            tokio::time::sleep(Duration::from_millis(220)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let url = if page == 1 {
             format!("https://zkillboard.com/api/allianceID/{}/kills/", alliance_id)
@@ -3725,10 +4232,9 @@ where
                     npc_excluded += 1;
                     continue;
                 }
-                let is_solo = meta.solo.unwrap_or(false);
-                if is_solo {
+                if meta.solo.unwrap_or(false) {
                     solo_count += 1;
-                    continue; // Exclude solo ganks from fleet/QRF doctrine compilation
+                    continue;
                 }
                 if let Some(hash) = meta.hash {
                     if !hash.is_empty() {
@@ -3742,166 +4248,352 @@ where
                 }
             }
         }
+        on_progress(page, kill_pages_max + loss_pages_max, "Scanning zKillboard kills");
         if raw_len < 190 {
-            break; // Reached end of alliance kill history
+            break;
         }
     }
 
-    // Fetch page 1 of alliance /losses/ for Common Losses / Krabbing Targets
-    tokio::time::sleep(Duration::from_millis(180)).await;
-    let loss_url = format!("https://zkillboard.com/api/allianceID/{}/losses/", alliance_id);
-    if let Ok(r) = client.get(&loss_url).send().await {
-        if r.status().is_success() {
-            if let Ok(entries) = r.json::<Vec<ZkbKillEntry>>().await {
-                for entry in entries {
-                    if !seen_ids.insert(entry.killmail_id) {
-                        continue;
-                    }
-                    if let Some(meta) = entry.zkb {
-                        if meta.npc.unwrap_or(false) {
-                            npc_excluded += 1;
-                            continue;
-                        }
-                        if let Some(hash) = meta.hash {
-                            if !hash.is_empty() {
-                                loss_candidates.push((
-                                    entry.killmail_id,
-                                    hash,
-                                    meta.total_value.unwrap_or(0.0),
-                                    meta.solo.unwrap_or(false),
-                                ));
-                            }
-                        }
+    for page in 1..=loss_pages_max {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let url = if page == 1 {
+            format!("https://zkillboard.com/api/allianceID/{}/losses/", alliance_id)
+        } else {
+            format!(
+                "https://zkillboard.com/api/allianceID/{}/losses/page/{}/",
+                alliance_id, page
+            )
+        };
+        let Ok(resp) = client.get(&url).send().await else {
+            break;
+        };
+        if !resp.status().is_success() {
+            break;
+        }
+        let entries: Vec<ZkbKillEntry> = match resp.json().await {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        let raw_len = entries.len();
+        for entry in entries {
+            if !seen_ids.insert(entry.killmail_id) {
+                continue;
+            }
+            if let Some(meta) = entry.zkb {
+                if meta.npc.unwrap_or(false) {
+                    npc_excluded += 1;
+                    continue;
+                }
+                if let Some(hash) = meta.hash {
+                    if !hash.is_empty() {
+                        loss_candidates.push((
+                            entry.killmail_id,
+                            hash,
+                            meta.total_value.unwrap_or(0.0),
+                            meta.solo.unwrap_or(false),
+                        ));
                     }
                 }
             }
+        }
+        on_progress(
+            kill_pages_max + page,
+            kill_pages_max + loss_pages_max,
+            "Scanning zKillboard losses",
+        );
+        if raw_len < 190 {
+            break;
         }
     }
 
     let total_zkb_fetched = seen_ids.len();
 
-    // 2. Spread-sample 120 fleet kills across the full multi-page span + 25 losses
-    let sampled_kills = spread_sample_killmails(&kill_candidates, 120);
-    let sampled_losses = spread_sample_killmails(&loss_candidates, 25);
+    // 2. Pass 1: Spread-sample evenly across the full multi-page kill + loss span
+    let sampled_kills = spread_sample_killmails(&kill_candidates, pass1_kills_target);
+    let sampled_losses = spread_sample_killmails(&loss_candidates, pass1_losses_target);
 
-    let mut to_audit: Vec<(i64, String, f64, bool)> =
+    let mut pass1_cands: Vec<(i64, String, f64, bool)> =
         Vec::with_capacity(sampled_kills.len() + sampled_losses.len());
-    to_audit.extend(sampled_kills);
-    to_audit.extend(sampled_losses);
-
-    let total_target = to_audit.len();
-    on_progress(0, total_target);
-
-    // 3. Fetch full ESI killmail bodies in polite batches of 6
-    let mut audited_rows: Vec<(EsiKillmailFull, f64, i64, bool)> = Vec::with_capacity(total_target);
-    let mut completed = 0usize;
-
-    for (batch_idx, chunk) in to_audit.chunks(6).enumerate() {
-        if batch_idx > 0 {
-            tokio::time::sleep(Duration::from_millis(90)).await;
+    let mut fetched_ids: HashSet<i64> = HashSet::new();
+    for c in sampled_kills.into_iter().chain(sampled_losses.into_iter()) {
+        if fetched_ids.insert(c.0) {
+            pass1_cands.push(c);
         }
-        let mut set = JoinSet::new();
-        for (km_id, hash, val_isk, is_solo) in chunk {
-            let cl = client.clone();
-            let km_id = *km_id;
-            let hash = hash.clone();
-            let val_isk = *val_isk;
-            let is_solo = *is_solo;
-            set.spawn(async move {
-                let url = format!(
-                    "https://esi.evetech.net/latest/killmails/{}/{}/?datasource=tranquility",
-                    km_id, hash
-                );
-                for attempt in 0..2 {
-                    if let Ok(r) = cl.get(&url).send().await {
-                        if r.status().is_success() {
-                            if let Ok(km) = r.json::<EsiKillmailFull>().await {
-                                let ep = parse_iso_utc_to_epoch(&km.killmail_time).unwrap_or(0);
-                                return Some((km, val_isk, ep, is_solo));
-                            }
-                            return None;
-                        } else if r.status().as_u16() == 429 && attempt == 0 {
-                            let wait = r
-                                .headers()
-                                .get("retry-after")
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .unwrap_or(2)
-                                .clamp(1, 8);
-                            tokio::time::sleep(Duration::from_secs(wait)).await;
-                            continue;
-                        }
-                    }
+    }
+
+    let (mut audited_rows, mut total_cache_hits) = fetch_or_load_killmails(
+        &client,
+        conn_mutex,
+        &pass1_cands,
+        now,
+        "Pass 1: Compiling battles",
+        &mut on_progress,
+    )
+    .await;
+
+    // 3. Pass 2: Battle Expansion — locate major fights (>= 8 alliance pilots OR high ISK) from Pass 1,
+    //    and pull neighboring killmail IDs from our zKB lists (especially losses!) to reconstruct Logi + full comps.
+    let mut big_battle_anchors: Vec<(i64, usize)> = Vec::new();
+    for km in &audited_rows {
+        let mut self_pilots = 0usize;
+        if km.victim_alliance_id == alliance_id {
+            self_pilots += 1;
+        }
+        for a in &km.attackers {
+            if a.alliance_id == alliance_id {
+                self_pilots += 1;
+            }
+        }
+        if self_pilots >= 8 || km.total_value_isk >= 500_000_000.0 {
+            big_battle_anchors.push((km.killmail_id, self_pilots));
+        }
+    }
+    big_battle_anchors.sort_by(|a, b| b.1.cmp(&a.1));
+    big_battle_anchors.truncate(15);
+
+    if !big_battle_anchors.is_empty() && pass2_expand_cap > 0 {
+        let mut all_pool: Vec<(i64, String, f64, bool, bool)> = Vec::new(); // (..., is_loss)
+        for c in &loss_candidates {
+            if !fetched_ids.contains(&c.0) {
+                all_pool.push((c.0, c.1.clone(), c.2, c.3, true));
+            }
+        }
+        for c in &kill_candidates {
+            if !fetched_ids.contains(&c.0) {
+                all_pool.push((c.0, c.1.clone(), c.2, c.3, false));
+            }
+        }
+
+        let mut pass2_cands: Vec<(i64, String, f64, bool)> = Vec::new();
+        let per_anchor = (pass2_expand_cap / big_battle_anchors.len().max(1)).clamp(3, 8);
+        // EVE killmail IDs increase monotonically (~1500-4000 IDs per 30-min universe-wide)
+        let id_window: i64 = 3500;
+
+        for (anchor_id, _) in &big_battle_anchors {
+            let mut neighbors: Vec<&(i64, String, f64, bool, bool)> = all_pool
+                .iter()
+                .filter(|x| !fetched_ids.contains(&x.0) && (x.0 - *anchor_id).abs() <= id_window)
+                .collect();
+            // Prioritize losses first (to capture Logi & fit fingerprints!), then closest ID / highest ISK
+            neighbors.sort_by(|a, b| {
+                b.4.cmp(&a.4)
+                    .then_with(|| (a.0 - *anchor_id).abs().cmp(&(b.0 - *anchor_id).abs()))
+            });
+            for n in neighbors.into_iter().take(per_anchor) {
+                if pass2_cands.len() >= pass2_expand_cap {
                     break;
                 }
-                None
-            });
-        }
-        while let Some(res) = set.join_next().await {
-            if let Ok(Some(item)) = res {
-                audited_rows.push(item);
-            }
-        }
-        completed = (completed + chunk.len()).min(total_target);
-        on_progress(completed, total_target);
-    }
-
-    audited_rows.sort_by(|a, b| b.2.cmp(&a.2));
-
-    // 4. Bulk-resolve ALL ship_type_ids, solar_system_ids, and alliance/corp IDs BEFORE clustering
-    //    so we can accurately classify Core DPS vs Tackle/Logi/Capital/Krab by hull name!
-    let mut resolve_ids: HashSet<i64> = HashSet::new();
-    for (km, _, _, _) in &audited_rows {
-        if let Some(sys_id) = km.solar_system_id {
-            if sys_id >= 30_000_000 {
-                resolve_ids.insert(sys_id);
-            }
-        }
-        if let Some(v) = &km.victim {
-            if let Some(sid) = v.ship_type_id {
-                resolve_ids.insert(sid);
-            }
-            if let Some(aid) = v.alliance_id {
-                resolve_ids.insert(aid);
-            } else if let Some(cid) = v.corporation_id {
-                resolve_ids.insert(cid);
-            }
-        }
-        if let Some(atts) = &km.attackers {
-            for a in atts {
-                if let Some(sid) = a.ship_type_id {
-                    resolve_ids.insert(sid);
-                }
-                if let Some(aid) = a.alliance_id {
-                    resolve_ids.insert(aid);
-                } else if let Some(cid) = a.corporation_id {
-                    resolve_ids.insert(cid);
+                if fetched_ids.insert(n.0) {
+                    pass2_cands.push((n.0, n.1.clone(), n.2, n.3));
                 }
             }
         }
-    }
-    let ids_vec: Vec<i64> = resolve_ids.into_iter().collect();
-    let name_map = resolve_ids_to_names(&client, &ids_vec).await;
 
-    let ship_role = |sid: i64| -> Option<HullDoctrineRole> {
-        if is_non_combat_hull_id(sid) {
-            return None;
+        if !pass2_cands.is_empty() {
+            let (extra_rows, extra_hits) = fetch_or_load_killmails(
+                &client,
+                conn_mutex,
+                &pass2_cands,
+                now,
+                "Pass 2: Expanding fleet battles",
+                &mut on_progress,
+            )
+            .await;
+            audited_rows.extend(extra_rows);
+            total_cache_hits += extra_hits;
         }
-        let nm = name_map.get(&sid).map(|s| s.as_str()).unwrap_or("");
-        if nm.is_empty() || is_non_combat_hull_name(nm) {
-            return None;
+    }
+
+    // Deduplicate and sort newest -> oldest
+    let mut dedup_kms: HashMap<i64, CachedKillmailSummary> = HashMap::new();
+    for r in audited_rows {
+        dedup_kms.entry(r.killmail_id).or_insert(r);
+    }
+    let mut audited_rows: Vec<CachedKillmailSummary> = dedup_kms.into_values().collect();
+    audited_rows.sort_by(|a, b| b.timestamp_epoch.cmp(&a.timestamp_epoch));
+
+    on_progress(1, 3, "Resolving ESI ship groups & fit modules");
+
+    // 4. Bulk-resolve Ship `group_id`s (permanent SQLite cache) + System/Alliance/Fitted Item names
+    let mut ship_type_ids: HashSet<i64> = HashSet::new();
+    let mut name_resolve_ids: HashSet<i64> = HashSet::new();
+    let mut battle_sys_counts: HashMap<i64, usize> = HashMap::new();
+
+    for km in &audited_rows {
+        if km.solar_system_id >= 30_000_000 {
+            name_resolve_ids.insert(km.solar_system_id);
+            *battle_sys_counts.entry(km.solar_system_id).or_insert(0) += 1;
         }
-        Some(classify_hull_role(nm))
+        if km.victim_ship_type_id > 0 {
+            ship_type_ids.insert(km.victim_ship_type_id);
+            name_resolve_ids.insert(km.victim_ship_type_id);
+        }
+        if km.victim_alliance_id > 0 {
+            name_resolve_ids.insert(km.victim_alliance_id);
+        } else if km.victim_corp_id > 0 {
+            name_resolve_ids.insert(km.victim_corp_id);
+        }
+        // Resolve fitted modules ONLY for target-alliance losses (for Fit Fingerprinting!)
+        if km.victim_alliance_id == alliance_id {
+            for it in &km.fit_items {
+                if it.item_type_id > 0 {
+                    name_resolve_ids.insert(it.item_type_id);
+                }
+            }
+        }
+        for a in &km.attackers {
+            if a.ship_type_id > 0 {
+                ship_type_ids.insert(a.ship_type_id);
+                name_resolve_ids.insert(a.ship_type_id);
+            }
+            if a.alliance_id > 0 {
+                name_resolve_ids.insert(a.alliance_id);
+            } else if a.corp_id > 0 {
+                name_resolve_ids.insert(a.corp_id);
+            }
+        }
+    }
+
+    let ship_ids_vec: Vec<i64> = ship_type_ids.into_iter().collect();
+    let name_ids_vec: Vec<i64> = name_resolve_ids.into_iter().collect();
+
+    let (type_meta_map, mut name_map) = tokio::join!(
+        ensure_ship_type_meta(&client, conn_mutex, &ship_ids_vec),
+        resolve_ids_to_names(&client, &name_ids_vec),
+    );
+    for (tid, tm) in &type_meta_map {
+        name_map.entry(*tid).or_insert_with(|| tm.type_name.clone());
+    }
+
+    on_progress(2, 3, "Mapping Regional Home Defense footprint");
+
+    // 5. Build Regional Home Defense Footprint:
+    //    - Load cached `system_id -> region_id` from `eve_systems`
+    //    - Resolve up to 15 top uncached battle systems so we know their regions permanently
+    let mut sys_region_map = {
+        conn_mutex
+            .lock()
+            .ok()
+            .map(|c| db::load_system_region_map(&c))
+            .unwrap_or_default()
     };
 
+    let mut uncached_battle_sys: Vec<(i64, usize)> = battle_sys_counts
+        .into_iter()
+        .filter(|(sid, _)| is_kspace_system_id(*sid) && !sys_region_map.contains_key(sid))
+        .collect();
+    uncached_battle_sys.sort_by(|a, b| b.1.cmp(&a.1));
+    uncached_battle_sys.truncate(15);
+
+    if !uncached_battle_sys.is_empty() {
+        let mut resolved_sys_list: Vec<CachedSystem> = Vec::new();
+        for chunk in uncached_battle_sys.chunks(5) {
+            let mut set = JoinSet::new();
+            for &(sid, _) in chunk {
+                let cl = client.clone();
+                set.spawn(async move { fetch_single_system_by_id(&cl, sid).await.ok() });
+            }
+            while let Some(res) = set.join_next().await {
+                if let Ok(Some(sys)) = res {
+                    if sys.region_id > 0 {
+                        sys_region_map.insert(sys.system_id, sys.region_id);
+                    }
+                    resolved_sys_list.push(sys);
+                }
+            }
+        }
+        if !resolved_sys_list.is_empty() {
+            if let Ok(conn) = conn_mutex.lock() {
+                let _ = db::upsert_systems(&conn, &resolved_sys_list);
+            }
+        }
+    }
+
+    // Regions where this alliance holds >= 3 sov systems OR has a logged hub in Hubs & Staging
+    let mut sov_per_region: HashMap<i64, usize> = HashMap::new();
+    for (&sid, &aid) in sov_alliance_map {
+        if aid == alliance_id {
+            if let Some(&rid) = sys_region_map.get(&sid) {
+                *sov_per_region.entry(rid).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut home_region_ids: HashSet<i64> = sov_per_region
+        .into_iter()
+        .filter(|(_, cnt)| *cnt >= 3)
+        .map(|(rid, _)| rid)
+        .collect();
+
+    let ally_low = alliance_name.to_lowercase();
+    let tick_low = ticker.to_lowercase();
+    for h in recorded_hubs {
+        let own = h.alliance_owner.trim().to_lowercase();
+        if own.is_empty() {
+            continue;
+        }
+        let matches_ally = own == ally_low
+            || (!tick_low.is_empty() && own == tick_low)
+            || ally_low.contains(&own)
+            || own.contains(&ally_low);
+        if matches_ally {
+            if let Some(&rid) = sys_region_map.get(&h.system_id) {
+                home_region_ids.insert(rid);
+            }
+        }
+    }
+
+    let is_home_system = |sys_id: i64| -> bool {
+        if sov_alliance_map.get(&sys_id) == Some(&alliance_id) {
+            return true;
+        }
+        sys_region_map
+            .get(&sys_id)
+            .map(|rid| home_region_ids.contains(rid))
+            .unwrap_or(false)
+    };
+
+    let ship_role = |sid: i64| -> Option<HullDoctrineRole> {
+        if sid <= 0 || is_non_combat_hull_id(sid) {
+            return None;
+        }
+        let (gid, nm) = match type_meta_map.get(&sid) {
+            Some(tm) => (tm.group_id, tm.type_name.as_str()),
+            None => (0, name_map.get(&sid).map(|s| s.as_str()).unwrap_or("")),
+        };
+        classify_hull_role_by_group(gid, nm)
+    };
+
+    let ship_is_heavy = |sid: i64| -> bool {
+        let (gid, nm) = match type_meta_map.get(&sid) {
+            Some(tm) => (tm.group_id, tm.type_name.as_str()),
+            None => (0, name_map.get(&sid).map(|s| s.as_str()).unwrap_or("")),
+        };
+        is_heavy_doctrine_class(gid, nm)
+    };
+
+    on_progress(3, 3, "Compiling formed doctrines & fit fingerprints");
+
+    // 6. Build Fit Fingerprints from all target-alliance losses
+    let mut losses_by_hull: HashMap<i64, Vec<&Vec<CachedKmItem>>> = HashMap::new();
+    for km in &audited_rows {
+        if km.victim_alliance_id == alliance_id && km.victim_ship_type_id > 0 && !km.fit_items.is_empty() {
+            losses_by_hull
+                .entry(km.victim_ship_type_id)
+                .or_default()
+                .push(&km.fit_items);
+        }
+    }
+    let hull_fingerprints = build_hull_fit_fingerprints(&losses_by_hull, &name_map);
+
+    // 7. Reconstruct Battles by (solar_system_id, 30-minute gap = 1800s) pairing KILLS + LOSSES
     let audited_pvp_count = audited_rows.len();
     let newest_km_utc = audited_rows
         .first()
-        .map(|r| format_utc_datetime(r.2))
+        .map(|r| format_utc_datetime(r.timestamp_epoch))
         .unwrap_or_else(|| "None".to_string());
     let oldest_km_utc = audited_rows
         .last()
-        .map(|r| format_utc_datetime(r.2))
+        .map(|r| format_utc_datetime(r.timestamp_epoch))
         .unwrap_or_else(|| "None".to_string());
 
     let seven_days_ago = now - (7 * 86400);
@@ -3911,53 +4603,54 @@ where
     let mut alliance_losses = 0usize;
     let mut unique_alliance_pilots: HashSet<i64> = HashSet::new();
     let mut opponent_group_counts: HashMap<i64, usize> = HashMap::new();
+    let mut hostile_on_loss_counts: HashMap<i64, usize> = HashMap::new();
     let mut victim_hull_counts: HashMap<i64, usize> = HashMap::new();
     let mut krab_loss_hull_counts: HashMap<i64, usize> = HashMap::new();
     let mut hotspot_system_counts: HashMap<i64, usize> = HashMap::new();
     let mut isk_values: Vec<f64> = Vec::new();
 
-    struct EngagementAcc {
-        sys_id: i64,
-        in_own_sov: bool,
+    struct BattleAcc {
+        in_home_space: bool,
         end_ts: i64,
         alliance_pilots: HashSet<i64>,
+        // Unique alliance pilot -> hull_id (deduped once per battle!)
         alliance_pilot_hulls: HashMap<i64, i64>,
         extra_hulls: HashMap<i64, usize>,
         had_alliance_kill: bool,
-        // Co-fighting allied alliances on our kills: ally_id -> (char_id -> hull_id)
+        // External alliances co-fighting on target-alliance kills: ally_id -> (pilot_key -> hull_id)
         coalition_pilot_hulls: HashMap<i64, HashMap<i64, i64>>,
     }
 
     let mut rows_asc: Vec<usize> = (0..audited_rows.len()).collect();
-    rows_asc.sort_by_key(|&idx| audited_rows[idx].2);
+    rows_asc.sort_by_key(|&idx| audited_rows[idx].timestamp_epoch);
 
-    let mut engagements_by_sys: HashMap<i64, Vec<EngagementAcc>> = HashMap::new();
+    let mut battles_by_sys: HashMap<i64, Vec<BattleAcc>> = HashMap::new();
 
     for &idx in &rows_asc {
-        let (km, val_isk, ep, _) = &audited_rows[idx];
-        if *ep > 0 {
-            if *ep >= seven_days_ago {
+        let km = &audited_rows[idx];
+        let ep = km.timestamp_epoch;
+        if ep > 0 {
+            if ep >= seven_days_ago {
                 kills_last_7d += 1;
             } else {
                 kills_older += 1;
             }
         }
-        if *val_isk > 0.0 {
-            isk_values.push(*val_isk);
+        if km.total_value_isk > 0.0 {
+            isk_values.push(km.total_value_isk);
         }
 
-        let sys_id = km.solar_system_id.unwrap_or(0);
-        let in_own_sov = sov_alliance_map.get(&sys_id) == Some(&alliance_id);
-        let sys_engs = engagements_by_sys.entry(sys_id).or_default();
-        let need_new = match sys_engs.last() {
+        let sys_id = km.solar_system_id;
+        let in_home = is_home_system(sys_id);
+        let sys_battles = battles_by_sys.entry(sys_id).or_default();
+        let need_new = match sys_battles.last() {
             None => true,
-            Some(last) => (*ep - last.end_ts).abs() > 900,
+            Some(last) => (ep - last.end_ts).abs() > 1800, // 30-min battle window pairs kills + logi losses
         };
         if need_new {
-            sys_engs.push(EngagementAcc {
-                sys_id,
-                in_own_sov,
-                end_ts: *ep,
+            sys_battles.push(BattleAcc {
+                in_home_space: in_home,
+                end_ts: ep,
                 alliance_pilots: HashSet::new(),
                 alliance_pilot_hulls: HashMap::new(),
                 extra_hulls: HashMap::new(),
@@ -3965,100 +4658,87 @@ where
                 coalition_pilot_hulls: HashMap::new(),
             });
         }
-        let eng = sys_engs.last_mut().unwrap();
-        if *ep > eng.end_ts {
-            eng.end_ts = *ep;
+        let btl = sys_battles.last_mut().unwrap();
+        if ep > btl.end_ts {
+            btl.end_ts = ep;
         }
 
-        let victim_is_self = km
-            .victim
-            .as_ref()
-            .and_then(|v| v.alliance_id)
-            .map(|aid| aid == alliance_id)
-            .unwrap_or(false);
-
+        let victim_is_self = km.victim_alliance_id == alliance_id;
         if victim_is_self {
             alliance_losses += 1;
         } else {
             alliance_kills += 1;
-            eng.had_alliance_kill = true;
+            btl.had_alliance_kill = true;
             if sys_id >= 30_000_000 {
                 *hotspot_system_counts.entry(sys_id).or_insert(0) += 1;
             }
         }
 
         let mut km_opponents: HashSet<i64> = HashSet::new();
+        let mut km_loss_attackers: HashSet<i64> = HashSet::new();
 
-        if let Some(v) = &km.victim {
-            if let Some(sid) = v.ship_type_id {
-                if ship_role(sid).is_some() {
-                    *victim_hull_counts.entry(sid).or_insert(0) += 1;
-                    if victim_is_self {
-                        *krab_loss_hull_counts.entry(sid).or_insert(0) += 1;
-                        if let Some(cid) = v.character_id {
-                            eng.alliance_pilots.insert(cid);
-                            eng.alliance_pilot_hulls.entry(cid).or_insert(sid);
-                        } else {
-                            *eng.extra_hulls.entry(sid).or_insert(0) += 1;
-                        }
-                    }
+        if km.victim_ship_type_id > 0 && ship_role(km.victim_ship_type_id).is_some() {
+            *victim_hull_counts.entry(km.victim_ship_type_id).or_insert(0) += 1;
+            if victim_is_self {
+                *krab_loss_hull_counts.entry(km.victim_ship_type_id).or_insert(0) += 1;
+                if km.victim_char_id > 0 {
+                    unique_alliance_pilots.insert(km.victim_char_id);
+                    btl.alliance_pilots.insert(km.victim_char_id);
+                    // Record victim hull (this is how Logi losses get paired onto the battle!)
+                    btl.alliance_pilot_hulls
+                        .entry(km.victim_char_id)
+                        .or_insert(km.victim_ship_type_id);
+                } else {
+                    *btl.extra_hulls.entry(km.victim_ship_type_id).or_insert(0) += 1;
                 }
             }
-            if victim_is_self {
-                if let Some(cid) = v.character_id {
-                    unique_alliance_pilots.insert(cid);
-                }
-            } else if let Some(aid) = v.alliance_id {
-                km_opponents.insert(aid);
-            } else if let Some(cid) = v.corporation_id {
-                km_opponents.insert(cid);
+        } else if victim_is_self && km.victim_char_id > 0 {
+            unique_alliance_pilots.insert(km.victim_char_id);
+        }
+
+        if !victim_is_self {
+            if km.victim_alliance_id > 0 {
+                km_opponents.insert(km.victim_alliance_id);
+            } else if km.victim_corp_id > 0 {
+                km_opponents.insert(km.victim_corp_id);
             }
         }
 
-        if let Some(atts) = &km.attackers {
-            let self_att_count = atts
-                .iter()
-                .filter(|a| a.alliance_id == Some(alliance_id))
-                .count();
+        let self_att_count = km
+            .attackers
+            .iter()
+            .filter(|a| a.alliance_id == alliance_id)
+            .count();
 
-            for a in atts {
-                let att_is_self = a.alliance_id == Some(alliance_id);
-                if att_is_self {
-                    if let Some(cid) = a.character_id {
-                        unique_alliance_pilots.insert(cid);
-                        eng.alliance_pilots.insert(cid);
-                    }
-                    if let Some(sid) = a.ship_type_id {
-                        if ship_role(sid).is_some() {
-                            if let Some(cid) = a.character_id {
-                                eng.alliance_pilot_hulls.entry(cid).or_insert(sid);
-                            } else {
-                                *eng.extra_hulls.entry(sid).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                } else {
-                    // On an alliance KILL (with >= 2 target-alliance attackers), other attackers are coalition co-fighters!
-                    if !victim_is_self && self_att_count >= 2 {
-                        if let (Some(other_aid), Some(sid)) = (a.alliance_id, a.ship_type_id) {
-                            if other_aid != alliance_id && ship_role(sid).is_some() {
-                                let pilot_key = a.character_id.unwrap_or(-sid);
-                                eng.coalition_pilot_hulls
-                                    .entry(other_aid)
-                                    .or_default()
-                                    .entry(pilot_key)
-                                    .or_insert(sid);
-                            }
-                        }
-                    }
-                    if victim_is_self {
-                        if let Some(aid) = a.alliance_id {
-                            km_opponents.insert(aid);
-                        } else if let Some(cid) = a.corporation_id {
-                            km_opponents.insert(cid);
-                        }
+        for a in &km.attackers {
+            if a.alliance_id == alliance_id {
+                if a.char_id > 0 {
+                    unique_alliance_pilots.insert(a.char_id);
+                    btl.alliance_pilots.insert(a.char_id);
+                }
+                if a.ship_type_id > 0 && ship_role(a.ship_type_id).is_some() {
+                    if a.char_id > 0 {
+                        btl.alliance_pilot_hulls
+                            .entry(a.char_id)
+                            .or_insert(a.ship_type_id);
+                    } else {
+                        *btl.extra_hulls.entry(a.ship_type_id).or_insert(0) += 1;
                     }
                 }
+            } else if victim_is_self {
+                if a.alliance_id > 0 {
+                    km_opponents.insert(a.alliance_id);
+                    km_loss_attackers.insert(a.alliance_id);
+                } else if a.corp_id > 0 {
+                    km_opponents.insert(a.corp_id);
+                }
+            } else if self_att_count >= 2 && a.alliance_id > 0 && a.ship_type_id > 0 && ship_role(a.ship_type_id).is_some() {
+                let pkey = if a.char_id > 0 { a.char_id } else { -a.ship_type_id };
+                btl.coalition_pilot_hulls
+                    .entry(a.alliance_id)
+                    .or_default()
+                    .entry(pkey)
+                    .or_insert(a.ship_type_id);
             }
         }
 
@@ -4067,38 +4747,46 @@ where
                 *opponent_group_counts.entry(gid).or_insert(0) += 1;
             }
         }
+        for aid in km_loss_attackers {
+            if aid != alliance_id {
+                *hostile_on_loss_counts.entry(aid).or_insert(0) += 1;
+            }
+        }
     }
 
-    // 5. Compile Core-DPS-First Mainline / HD Doctrines, QRF Hulls, Support/Logi, and Coalition Wings
+    // 8. Apply Formed Doctrine Rule (>=5 same Core DPS hull, or >=3 for Caps/BLOPS/Marauders/T3Cs),
+    //    separate Standing/Kitchen Sink, pair Logi wings, and filter Coalition Wings (<10% hostile).
     let mut estimated_engagements = 0usize;
     let mut hd_core_hull_counts: HashMap<i64, usize> = HashMap::new();
     let mut mainline_core_counts: HashMap<i64, usize> = HashMap::new();
     let mut qrf_core_counts: HashMap<i64, usize> = HashMap::new();
-    let mut support_logi_counts: HashMap<i64, usize> = HashMap::new();
+    let mut logi_hull_counts: HashMap<i64, usize> = HashMap::new();
+    let mut support_tackle_counts: HashMap<i64, usize> = HashMap::new();
     let mut all_core_flown_counts: HashMap<i64, usize> = HashMap::new();
 
-    // Key: (is_mainline, primary_core_hull_id)
+    // Cluster key: (bucket_kind: 0=Formed Doctrine, 1=Standing/KitchenSink, 2=QRF; anchor_hull_id: 0 for kitchen sink)
     struct CompCluster {
-        is_mainline: bool,
+        bucket_kind: u8,
+        anchor_hull_id: i64,
         engagements: usize,
         hd_engagements: usize,
         total_pilots: usize,
         core_hulls: HashMap<i64, usize>,
+        logi_hulls: HashMap<i64, usize>,
         support_hulls: HashMap<i64, usize>,
     }
-    let mut comp_clusters: HashMap<(bool, i64), CompCluster> = HashMap::new();
+    let mut comp_clusters: HashMap<(u8, i64), CompCluster> = HashMap::new();
 
     // Coalition wing accumulator: ally_id -> (shared_fights, total_pilots, core_hulls, all_hulls)
     let mut coalition_acc: HashMap<i64, (usize, usize, HashMap<i64, usize>, HashMap<i64, usize>)> =
         HashMap::new();
 
-    for eng_list in engagements_by_sys.values() {
-        for eng in eng_list {
+    for btl_list in battles_by_sys.values() {
+        for btl in btl_list {
             estimated_engagements += 1;
-            let _sys = eng.sys_id;
 
-            // Accumulate coalition co-fighters on alliance kills
-            for (&other_aid, pilot_map) in &eng.coalition_pilot_hulls {
+            // Tally coalition co-fighters (deduped per battle)
+            for (&other_aid, pilot_map) in &btl.coalition_pilot_hulls {
                 if pilot_map.is_empty() {
                     continue;
                 }
@@ -4118,55 +4806,62 @@ where
                 }
             }
 
-            let pilot_cnt = eng.alliance_pilots.len();
+            let pilot_cnt = btl.alliance_pilots.len();
             if pilot_cnt < 2 {
                 continue;
             }
 
             let mut fight_core: HashMap<i64, usize> = HashMap::new();
+            let mut fight_logi: HashMap<i64, usize> = HashMap::new();
             let mut fight_support: HashMap<i64, usize> = HashMap::new();
-            let mut cap_pilots = 0usize;
 
-            let mut tally_ship = |sid: i64, cnt: usize| {
-                match ship_role(sid) {
-                    Some(HullDoctrineRole::Capital) => {
-                        cap_pilots += cnt;
-                        *fight_core.entry(sid).or_insert(0) += cnt;
-                        *all_core_flown_counts.entry(sid).or_insert(0) += cnt;
-                    }
-                    Some(HullDoctrineRole::CoreDps) => {
-                        *fight_core.entry(sid).or_insert(0) += cnt;
-                        *all_core_flown_counts.entry(sid).or_insert(0) += cnt;
-                    }
-                    Some(HullDoctrineRole::Logi | HullDoctrineRole::TackleSupport) => {
-                        *fight_support.entry(sid).or_insert(0) += cnt;
-                        *support_logi_counts.entry(sid).or_insert(0) += cnt;
-                    }
-                    Some(HullDoctrineRole::KrabIndy) | None => {}
+            let mut tally_ship = |sid: i64, cnt: usize| match ship_role(sid) {
+                Some(HullDoctrineRole::Capital | HullDoctrineRole::CoreDps) => {
+                    *fight_core.entry(sid).or_insert(0) += cnt;
+                    *all_core_flown_counts.entry(sid).or_insert(0) += cnt;
                 }
+                Some(HullDoctrineRole::Logi) => {
+                    *fight_logi.entry(sid).or_insert(0) += cnt;
+                    *logi_hull_counts.entry(sid).or_insert(0) += cnt;
+                }
+                Some(HullDoctrineRole::TackleSupport) => {
+                    *fight_support.entry(sid).or_insert(0) += cnt;
+                    *support_tackle_counts.entry(sid).or_insert(0) += cnt;
+                }
+                Some(HullDoctrineRole::KrabIndy) | None => {}
             };
 
-            for &sid in eng.alliance_pilot_hulls.values() {
+            for &sid in btl.alliance_pilot_hulls.values() {
                 tally_ship(sid, 1);
             }
-            for (&sid, &cnt) in &eng.extra_hulls {
+            for (&sid, &cnt) in &btl.extra_hulls {
                 tally_ship(sid, cnt);
             }
 
-            if fight_core.is_empty() && fight_support.is_empty() {
+            if fight_core.is_empty() && fight_logi.is_empty() && fight_support.is_empty() {
                 continue;
             }
 
-            // Mainline / Formed Fleet = 10+ alliance pilots OR a 2+ Capital drop
-            let is_mainline = pilot_cnt >= 10 || cap_pilots >= 2;
+            // Check Formed Doctrine Rule: >=5 identical Core DPS hulls OR >=3 Caps/BLOPS/Marauders/T3Cs
+            let formed_anchor: Option<i64> = fight_core
+                .iter()
+                .filter(|&(&sid, &cnt)| {
+                    if ship_is_heavy(sid) {
+                        cnt >= 3
+                    } else {
+                        cnt >= 5
+                    }
+                })
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(&sid, _)| sid);
 
-            if eng.in_own_sov {
+            if btl.in_home_space {
                 for (&sid, &cnt) in &fight_core {
                     *hd_core_hull_counts.entry(sid).or_insert(0) += cnt;
                 }
             }
 
-            if is_mainline {
+            if formed_anchor.is_some() || pilot_cnt >= 10 {
                 for (&sid, &cnt) in &fight_core {
                     *mainline_core_counts.entry(sid).or_insert(0) += cnt;
                 }
@@ -4176,41 +4871,93 @@ where
                 }
             }
 
-            // Build doctrine cards ONLY from fights with real alliance combat participation
-            if eng.had_alliance_kill || pilot_cnt >= 4 {
-                // Anchor doctrine card on the #1 Core DPS / Capital hull (NOT tackle frigs!)
-                let primary_id = fight_core
+            // Bucket into Formed Doctrine / Standing Kitchen Sink / QRF
+            if let Some(anchor_id) = formed_anchor {
+                let cl = comp_clusters
+                    .entry((0, anchor_id))
+                    .or_insert_with(|| CompCluster {
+                        bucket_kind: 0,
+                        anchor_hull_id: anchor_id,
+                        engagements: 0,
+                        hd_engagements: 0,
+                        total_pilots: 0,
+                        core_hulls: HashMap::new(),
+                        logi_hulls: HashMap::new(),
+                        support_hulls: HashMap::new(),
+                    });
+                cl.engagements += 1;
+                if btl.in_home_space {
+                    cl.hd_engagements += 1;
+                }
+                cl.total_pilots += pilot_cnt;
+                for (&sid, &cnt) in &fight_core {
+                    *cl.core_hulls.entry(sid).or_insert(0) += cnt;
+                }
+                for (&sid, &cnt) in &fight_logi {
+                    *cl.logi_hulls.entry(sid).or_insert(0) += cnt;
+                }
+                for (&sid, &cnt) in &fight_support {
+                    *cl.support_hulls.entry(sid).or_insert(0) += cnt;
+                }
+            } else if pilot_cnt >= 10 && (btl.had_alliance_kill || !fight_core.is_empty()) {
+                // Large fight with mixed hulls (no single hull >= 5) -> Standing / Kitchen Sink
+                let cl = comp_clusters
+                    .entry((1, 0))
+                    .or_insert_with(|| CompCluster {
+                        bucket_kind: 1,
+                        anchor_hull_id: 0,
+                        engagements: 0,
+                        hd_engagements: 0,
+                        total_pilots: 0,
+                        core_hulls: HashMap::new(),
+                        logi_hulls: HashMap::new(),
+                        support_hulls: HashMap::new(),
+                    });
+                cl.engagements += 1;
+                if btl.in_home_space {
+                    cl.hd_engagements += 1;
+                }
+                cl.total_pilots += pilot_cnt;
+                for (&sid, &cnt) in &fight_core {
+                    *cl.core_hulls.entry(sid).or_insert(0) += cnt;
+                }
+                for (&sid, &cnt) in &fight_logi {
+                    *cl.logi_hulls.entry(sid).or_insert(0) += cnt;
+                }
+                for (&sid, &cnt) in &fight_support {
+                    *cl.support_hulls.entry(sid).or_insert(0) += cnt;
+                }
+            } else if btl.had_alliance_kill && !fight_core.is_empty() {
+                // QRF / Small-gang response (2..=9 pilots) anchored on primary Core DPS hull
+                if let Some((&anchor_id, _)) = fight_core
                     .iter()
                     .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
-                    .map(|(&id, _)| id)
-                    .or_else(|| {
-                        fight_support
-                            .iter()
-                            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
-                            .map(|(&id, _)| id)
-                    });
-
-                if let Some(pid) = primary_id {
-                    let cluster = comp_clusters
-                        .entry((is_mainline, pid))
+                {
+                    let cl = comp_clusters
+                        .entry((2, anchor_id))
                         .or_insert_with(|| CompCluster {
-                            is_mainline,
+                            bucket_kind: 2,
+                            anchor_hull_id: anchor_id,
                             engagements: 0,
                             hd_engagements: 0,
                             total_pilots: 0,
                             core_hulls: HashMap::new(),
+                            logi_hulls: HashMap::new(),
                             support_hulls: HashMap::new(),
                         });
-                    cluster.engagements += 1;
-                    if eng.in_own_sov {
-                        cluster.hd_engagements += 1;
+                    cl.engagements += 1;
+                    if btl.in_home_space {
+                        cl.hd_engagements += 1;
                     }
-                    cluster.total_pilots += pilot_cnt;
+                    cl.total_pilots += pilot_cnt;
                     for (&sid, &cnt) in &fight_core {
-                        *cluster.core_hulls.entry(sid).or_insert(0) += cnt;
+                        *cl.core_hulls.entry(sid).or_insert(0) += cnt;
+                    }
+                    for (&sid, &cnt) in &fight_logi {
+                        *cl.logi_hulls.entry(sid).or_insert(0) += cnt;
                     }
                     for (&sid, &cnt) in &fight_support {
-                        *cluster.support_hulls.entry(sid).or_insert(0) += cnt;
+                        *cl.support_hulls.entry(sid).or_insert(0) += cnt;
                     }
                 }
             }
@@ -4250,69 +4997,98 @@ where
             .collect()
     };
 
-    // Rank compiled doctrines: Mainline/HD first by (engagements * pilot weight), then QRF
+    // Rank compiled cards: Formed Doctrines (0) first, then Standing/Kitchen Sink (1), then QRF (2)
     let mut comp_vec: Vec<CompCluster> = comp_clusters.into_values().collect();
     comp_vec.sort_by(|a, b| {
-        b.is_mainline
-            .cmp(&a.is_mainline)
+        a.bucket_kind
+            .cmp(&b.bucket_kind)
             .then_with(|| (b.engagements * 3 + b.hd_engagements * 2).cmp(&(a.engagements * 3 + a.hd_engagements * 2)))
             .then_with(|| b.total_pilots.cmp(&a.total_pilots))
     });
-    comp_vec.truncate(8);
+    comp_vec.truncate(10);
 
     let doctrine_comps: Vec<DoctrineCompRow> = comp_vec
         .into_iter()
         .map(|c| {
             let core_named = map_counts(top_k_ids(&c.core_hulls, 4));
+            let logi_named = map_counts(top_k_ids(&c.logi_hulls, 3));
             let supp_named = map_counts(top_k_ids(&c.support_hulls, 3));
             let is_hd = c.hd_engagements > 0 && (c.hd_engagements * 5 >= c.engagements * 2);
-            let tier = match (c.is_mainline, is_hd) {
-                (true, true) => "HD MAINLINE".to_string(),
-                (true, false) => "MAINLINE".to_string(),
-                (false, true) => "HD QRF".to_string(),
-                (false, false) => "QRF".to_string(),
+
+            let (tier, label) = match c.bucket_kind {
+                0 => {
+                    let t = if is_hd { "HD DOCTRINE" } else { "MAINLINE" };
+                    let lbl = name_map
+                        .get(&c.anchor_hull_id)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            core_named
+                                .first()
+                                .map(|h| h.name.clone())
+                                .unwrap_or_else(|| "Formed Fleet".to_string())
+                        });
+                    (t.to_string(), format!("{} Fleet", lbl))
+                }
+                1 => {
+                    let t = if is_hd { "HD STANDING" } else { "STANDING" };
+                    (t.to_string(), "Standing / Kitchen Sink".to_string())
+                }
+                _ => {
+                    let t = if is_hd { "HD QRF" } else { "QRF" };
+                    let lbl = core_named
+                        .iter()
+                        .take(2)
+                        .map(|h| h.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    (t.to_string(), lbl)
+                }
             };
-            let label = if !core_named.is_empty() {
-                core_named
-                    .iter()
-                    .take(2)
-                    .map(|h| h.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
+
+            let fit_fp = if c.anchor_hull_id > 0 {
+                hull_fingerprints
+                    .get(&c.anchor_hull_id)
+                    .cloned()
+                    .unwrap_or_default()
             } else {
-                supp_named
-                    .iter()
-                    .take(2)
-                    .map(|h| h.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
+                String::new()
             };
+
             let avg_p = if c.engagements > 0 {
                 ((c.total_pilots as f64 / c.engagements as f64) * 10.0).round() / 10.0
             } else {
                 0.0
             };
+
             DoctrineCompRow {
                 label,
                 tier,
                 engagements: c.engagements,
                 hd_engagements: c.hd_engagements,
                 avg_alliance_pilots: avg_p,
-                top_hulls: if core_named.is_empty() {
-                    supp_named.clone()
-                } else {
-                    core_named
-                },
+                top_hulls: core_named,
+                logi_hulls: logi_named,
                 support_hulls: supp_named,
+                fit_fingerprint: fit_fp,
             }
         })
         .collect();
 
-    // Rank Coalition / Allied Support Wings
+    // Friend-vs-Foe Coalition Wing Filter: >=2 shared fights (or >=5 pilots) AND <10% hostile ratio on losses
     let mut coal_vec: Vec<(i64, usize, usize, HashMap<i64, usize>, HashMap<i64, usize>)> =
         coalition_acc
             .into_iter()
-            .filter(|(_, (fights, pilots, _, _))| *fights >= 2 || *pilots >= 5)
+            .filter(|(aid, (fights, pilots, _, _))| {
+                if *fights < 2 && *pilots < 5 {
+                    return false;
+                }
+                let hostile_hits = hostile_on_loss_counts.get(aid).copied().unwrap_or(0);
+                let total_interactions = *fights + hostile_hits;
+                if total_interactions == 0 {
+                    return false;
+                }
+                (hostile_hits as f64) / (total_interactions as f64) < 0.10
+            })
             .map(|(aid, (f, p, ch, ah))| (aid, f, p, ch, ah))
             .collect();
     coal_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
@@ -4340,37 +5116,32 @@ where
 
     let killmails: Vec<AuditedKillmailRow> = audited_rows
         .iter()
-        .take(40)
-        .map(|(km, val_isk, ep, is_solo)| {
-            let vic_hull = km
-                .victim
-                .as_ref()
-                .and_then(|v| v.ship_type_id)
-                .and_then(|sid| name_map.get(&sid).cloned())
+        .take(50)
+        .map(|km| {
+            let vic_hull = name_map
+                .get(&km.victim_ship_type_id)
+                .cloned()
                 .unwrap_or_else(|| "Unknown Hull".to_string());
-            let att_cnt = km.attackers.as_ref().map(|a| a.len()).unwrap_or(0);
             let prim_group = km
                 .attackers
-                .as_ref()
-                .and_then(|atts| {
-                    atts.iter().find_map(|a| {
-                        a.alliance_id
-                            .and_then(|id| name_map.get(&id).cloned())
-                            .or_else(|| a.corporation_id.and_then(|id| name_map.get(&id).cloned()))
-                    })
+                .iter()
+                .find_map(|a| {
+                    if a.alliance_id > 0 {
+                        name_map.get(&a.alliance_id).cloned()
+                    } else if a.corp_id > 0 {
+                        name_map.get(&a.corp_id).cloned()
+                    } else {
+                        None
+                    }
                 })
                 .unwrap_or_else(|| "Unknown".to_string());
             AuditedKillmailRow {
                 killmail_id: km.killmail_id,
-                killmail_time_utc: if *ep > 0 {
-                    format_utc_datetime(*ep)
-                } else {
-                    km.killmail_time.clone()
-                },
+                killmail_time_utc: format_utc_datetime(km.timestamp_epoch),
                 victim_hull: vic_hull,
-                total_value_m: ((*val_isk / 1_000_000.0) * 10.0).round() / 10.0,
-                attacker_count: att_cnt,
-                solo: *is_solo,
+                total_value_m: ((km.total_value_isk / 1_000_000.0) * 10.0).round() / 10.0,
+                attacker_count: km.attackers.len(),
+                solo: km.is_solo,
                 primary_attacker_group: prim_group,
                 zkill_url: format!("https://zkillboard.com/kill/{}/", km.killmail_id),
             }
@@ -4383,13 +5154,14 @@ where
     let hd_core_named = map_counts(top_k_ids(&hd_core_hull_counts, 8));
     let mainline_named = map_counts(top_k_ids(&mainline_core_counts, 8));
     let qrf_named = map_counts(top_k_ids(&qrf_core_counts, 8));
-    let support_named = map_counts(top_k_ids(&support_logi_counts, 8));
+    let logi_named = map_counts(top_k_ids(&logi_hull_counts, 8));
+    let support_named = map_counts(top_k_ids(&support_tackle_counts, 8));
     let krab_named = map_counts(top_k_ids(&krab_loss_hull_counts, 8));
     let hotspot_named = map_counts(top_k_ids(&hotspot_system_counts, 8));
 
-    let confidence_tier = if audited_pvp_count >= 60 {
+    let confidence_tier = if audited_pvp_count >= 120 {
         "HIGH CONFIDENCE"
-    } else if audited_pvp_count >= 20 {
+    } else if audited_pvp_count >= 35 {
         "PROBABLE"
     } else if audited_pvp_count > 0 {
         "LOW SAMPLE"
@@ -4399,22 +5171,34 @@ where
 
     let limitations = vec![
         format!(
-            "Multi-page battle spread: sampled {} kills + {} losses across {} zKillboard records ({} NPC & {} solo ganks excluded).",
-            alliance_kills, alliance_losses, total_zkb_fetched, npc_excluded, solo_count
+            "v3 {} Engine: reconstructed {} battles from {} KMs ({} kills / {} losses; {} served from local SQLite cache) across {} zKB records ({} NPC & {} solo excluded).",
+            if is_deep { "Deep 30d" } else { "Quick" },
+            estimated_engagements,
+            audited_pvp_count,
+            alliance_kills,
+            alliance_losses,
+            total_cache_hits,
+            total_zkb_fetched,
+            npc_excluded,
+            solo_count
         ),
-        "Core Doctrine DPS (HACs, T3Cs, BCs, BSs, Capitals) is separated from Tackle/Logi so interceptors & dictors never hijack doctrine cards.".to_string(),
-        "HD tag marks doctrines fought inside this alliance's own ESI sov space. Cached 6h locally — click Recompile to refresh.".to_string(),
+        "Formed Doctrine Rule: >=5 identical Core DPS hulls (or >=3 Caps/BLOPS/Marauders/T3Cs) per battle; mixed 10+ fights isolate into Standing / Kitchen Sink.".to_string(),
+        format!(
+            "Home Defense (HD) covers own sov + {} home region(s) + logged hubs; Coalition Wings require <10% hostile ratio on alliance losses.",
+            home_region_ids.len()
+        ),
     ];
 
     let scout_checklist = vec![
-        format!("Check {}'s HD MAINLINE & QRF Core DPS doctrines first — support/logi hulls are listed right beside each comp.", display_title),
-        "Review Coalition Support Wings to anticipate allied batphones (e.g. support BCs or capital drops).".to_string(),
-        "Verify Active Kill Hotspots & Recorded Hubs for hostile bridge ranges or Ansiblex gates.".to_string(),
+        format!("Review {}'s HD DOCTRINE & MAINLINE cards + Fit Fingerprints (Tank / Prop / Weapon) before choosing your comp & ammo.", display_title),
+        "Check paired Logi Wings (mined from battle losses) and Coalition Support Wings for likely batphones.".to_string(),
+        "Run Deep 30-Day Dossier for mega-blocs to span multiple weeks; incremental SQLite caching makes repeat runs near-instant.".to_string(),
     ];
 
     Ok(DeepAuditReport {
         audit_scope: "ALLIANCE".to_string(),
-        compiler_version: 2,
+        audit_mode: clean_mode.to_string(),
+        compiler_version: 3,
         system_id: alliance_id,
         system_name: display_title,
         retrieved_utc: format_utc_datetime(now),
@@ -4429,7 +5213,7 @@ where
         kills_older,
         unique_pilots: unique_alliance_pilots.len(),
         estimated_engagements,
-        engagement_rule: "System + 15-min cluster (Core-DPS anchored)".to_string(),
+        engagement_rule: "Two-Pass Battle Reconstruction (Sys+30m, ESI group_id)".to_string(),
         total_isk_b,
         mean_isk_m,
         median_isk_m,
@@ -4444,11 +5228,14 @@ where
         hd_core_hulls: hd_core_named,
         qrf_hulls: qrf_named,
         mainline_hulls: mainline_named,
+        logi_hulls: logi_named,
         support_logi_hulls: support_named,
         krab_loss_hulls: krab_named,
         doctrine_comps,
         coalition_wings,
         active_hotspots: hotspot_named,
+        km_cache_hits: total_cache_hits,
+        home_regions_count: home_region_ids.len(),
         cached_from_db: false,
     })
 }

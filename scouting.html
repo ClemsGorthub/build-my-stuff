@@ -400,6 +400,8 @@
       .pill-hostile { background: rgba(218, 54, 51, 0.26); color: #ffb3b3; }
       .pill-ok { background: rgba(35, 134, 54, 0.32); color: #3fb950; border: 1px solid rgba(63, 185, 80, 0.45); }
       .pill-purple { background: rgba(137, 87, 229, 0.28); color: #d2a8ff; border: 1px solid rgba(163, 113, 247, 0.5); }
+      .pill-logi { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.5); }
+      .fit-fp-line { font-size: calc(9.5px * var(--font-scale, 1)); color: #7ee787; font-family: Consolas, monospace; margin-top: 1px; }
 
       .ess-key-banner {
         display: none;
@@ -882,15 +884,29 @@
             </div>
           </div>
 
-          <!-- Box 3: EVE Metro Plug-In & Routing Defaults -->
+          <!-- Box 3: EVE Metro (Pochven API) & Routing Defaults -->
           <div class="integ-box">
             <div class="integ-title">
-              <span style="color:#79c0ff;">EVE Metro (Optional) &amp; Filters</span>
-              <button id="btn-save-integ" class="btn tiny">Save Settings</button>
+              <span style="color:#79c0ff;">EVE Metro (Pochven) &amp; Filters</span>
+              <div style="display:flex;gap:4px;">
+                <button id="btn-test-metro" class="btn secondary tiny" title="Send POST /connections with x-api-key and IDs to verify EVE Metro access">Test Metro</button>
+                <button id="btn-save-integ" class="btn tiny">Save Settings</button>
+              </div>
             </div>
-            <input id="cfg-metro-url" type="text" placeholder="EVE Metro API Endpoint URL (optional)" style="width:100%;" />
-            <input id="cfg-metro-key" type="password" placeholder="EVE Metro API Key / Token (optional)" style="width:100%;" />
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px;">
+            <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:5px;">
+              <input id="cfg-metro-url" type="text" placeholder="https://api.evemetro.com/connections" title="EVE Metro POST /connections endpoint" />
+              <input id="cfg-metro-key" type="password" placeholder="EVE Metro x-api-key" title="Issued EVE Metro API key (sent in x-api-key header)" />
+            </div>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <input id="cfg-metro-char-search" type="text" placeholder="Char name -> auto-fill IDs (or uses SSO)" style="flex:1;" title="Look up Character, Corp &amp; Alliance IDs via public ESI for EVE Metro subscription check" />
+              <button id="btn-lookup-metro-ids" class="btn blue tiny">Lookup IDs</button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;">
+              <input id="cfg-metro-char-id" type="text" placeholder="Char ID (SSO)" title="character_id sent to EVE Metro (blank = auto from EVE SSO)" />
+              <input id="cfg-metro-corp-id" type="text" placeholder="Corp ID (SSO)" title="corporation_id sent to EVE Metro (blank = auto from EVE SSO)" />
+              <input id="cfg-metro-ally-id" type="text" placeholder="Alliance ID (SSO)" title="alliance_id sent to EVE Metro (blank = auto from EVE SSO)" />
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:1px;">
               <label style="font-size: calc(9.5px * var(--font-scale, 1));color:#c9d1d9;cursor:pointer;">
                 <input id="cfg-use-shortcuts" type="checkbox" checked /> Use WH Shortcuts
               </label>
@@ -1234,7 +1250,8 @@
               <span id="recon-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Target Recon &amp; 7&times;24 UTC Matrix</span>
               <div style="display:flex;gap:4px;flex-shrink:0;">
                 <button id="btn-toggle-alliance" class="btn secondary tiny" title="Search any Alliance directly">Alliance</button>
-                <button id="btn-deep-audit" class="btn purple tiny" disabled title="Compile Alliance QRF/Mainline Doctrines (up to 150 KMs) or run System Deep Audit (25 KMs)">Deep Audit</button>
+                <button id="btn-deep-audit" class="btn purple tiny" disabled title="Quick Alliance Compile (~15s) or System Deep Audit (25 KMs)">Deep Audit</button>
+                <button id="btn-deep-30d" class="btn danger tiny" disabled title="Deep 30-Day Alliance Dossier: 10 kill pages + 5 loss pages, Two-Pass Battle Expansion, Logi &amp; Fit Fingerprinting (~45s first run, ~5s cached)">Deep 30d</button>
                 <button id="btn-audit-sheet" class="btn green-outline tiny" disabled title="Export active System or Alliance Audit directly to your Google Sheet and open it">Audit &rarr; Sheet</button>
                 <button id="btn-copy-brief" class="btn secondary tiny" disabled title="Copy formatted Discord/Fleet Markdown brief">Brief</button>
                 <button id="btn-copy-csv" class="btn secondary tiny" disabled title="Copy 168-cell (7x24) CSV matrix">CSV</button>
@@ -1313,7 +1330,8 @@
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                     <strong id="audit-header" style="color:#d2a8ff;">DEEP AUDIT</strong>
                     <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
-                      <button id="btn-recompile-audit" class="btn secondary tiny" style="display:none;" title="Bypass 6h cache and recompile fresh killmails from zKillboard + ESI">Recompile</button>
+                      <button id="btn-upgrade-deep-30d" class="btn danger tiny" style="display:none;" title="Upgrade to full Deep 30-Day Dossier (10 kill pages + 5 loss pages + Battle Expansion)">Deep 30d</button>
+                      <button id="btn-recompile-audit" class="btn secondary tiny" style="display:none;" title="Bypass 6h cache and recompile fresh killmails (reuses incremental SQLite KM cache)">Recompile</button>
                       <span id="audit-conf-pill" class="pill pill-purple"></span>
                     </div>
                   </div>

@@ -487,7 +487,7 @@ pub fn replace_character_blueprints(
     {
         let mut stmt = tx.prepare(
             "
-            INSERT INTO blueprints (
+            INSERT OR REPLACE INTO blueprints (
                 item_id, character_id, type_id, location_id, root_location_id,
                 location_flag, quantity, time_efficiency, material_efficiency, runs
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -524,7 +524,7 @@ pub fn replace_character_assets(
     {
         let mut stmt = tx.prepare(
             "
-            INSERT INTO assets (
+            INSERT OR REPLACE INTO assets (
                 item_id, character_id, type_id, location_id, root_location_id,
                 location_flag, quantity, is_singleton
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)

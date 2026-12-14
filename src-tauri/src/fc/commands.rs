@@ -15,8 +15,8 @@ use super::db::{
 use super::eft::{AmmoRecommendation, ParsedFit};
 use super::esi_sync::{EsiFleetPollResult, EsiLiveFleetMember};
 use super::integrations::{
-    IntegrationsConfig, NexumMapSummary, SheetExportResult, SheetHubRow, ShortcutEdge,
-    ShortcutSyncSummary,
+    EveMetroIdentity, EveMetroTestResult, IntegrationsConfig, NexumMapSummary, SheetExportResult,
+    SheetHubRow, ShortcutEdge, ShortcutSyncSummary,
 };
 use super::intel_chat::{DiscoveredChatChannel, IntelChatReport};
 use super::logs::{CombatLogEvent, LogWatcherStatus};
@@ -917,16 +917,35 @@ pub async fn get_route_ahead(
                 ));
             }
             for ws in &hyb.wh_steps {
-                let mut detail_parts = vec![format!("{} / {}", ws.sig_in, ws.sig_out), ws.wh_type.clone(), ws.max_ship_size.clone(), ws.mass_status.clone()];
-                if ws.is_eol {
-                    detail_parts.push("EOL".to_string());
-                }
+                let is_pochven_gate = ws.wh_type.eq_ignore_ascii_case("Pochven Gate");
+                let (hop_kind, sc_src, detail) = if is_pochven_gate {
+                    (
+                        "GATE".to_string(),
+                        "POCHVEN".to_string(),
+                        format!("Pochven Highway Gate ({})", ws.map_name),
+                    )
+                } else {
+                    let mut detail_parts = vec![
+                        format!("{} / {}", ws.sig_in, ws.sig_out),
+                        ws.wh_type.clone(),
+                        ws.max_ship_size.clone(),
+                        ws.mass_status.clone(),
+                    ];
+                    if ws.is_eol {
+                        detail_parts.push("EOL".to_string());
+                    }
+                    (
+                        "WORMHOLE".to_string(),
+                        ws.source_tool.clone(),
+                        format!("{} ({})", detail_parts.join(" • "), ws.map_name),
+                    )
+                };
                 raw_steps.push((
                     ws.to_system_id,
                     Some(ws.to_system_name.clone()),
-                    "WORMHOLE".to_string(),
-                    ws.source_tool.clone(),
-                    format!("{} ({})", detail_parts.join(" • "), ws.map_name),
+                    hop_kind,
+                    sc_src,
+                    detail,
                 ));
             }
             for sid in hyb.gate_hops_out.iter().skip(1) {
@@ -1040,7 +1059,9 @@ pub async fn get_route_ahead(
         let jumps_1h = activity.jumps.get(&s.system_id).copied().unwrap_or(0);
         let sov_id = activity.sov_alliance.get(&s.system_id).copied().unwrap_or(0);
         let is_blue_sov = sov_id > 0 && blue_pool.alliance_ids.contains(&sov_id);
-        let sov_name = if !integrations::is_kspace_system_id(s.system_id) {
+        let sov_name = if integrations::is_pochven_system_name(&s.system_name) {
+            "Pochven (Triglavian)".to_string()
+        } else if !integrations::is_kspace_system_id(s.system_id) {
             "Wormhole Space".to_string()
         } else if sov_id > 0 {
             alliance_cache
@@ -1369,6 +1390,7 @@ pub struct AllianceAuditProgressPayload {
     pub label: String,
     pub done: usize,
     pub total: usize,
+    pub phase: String,
 }
 
 #[tauri::command]
@@ -1377,6 +1399,7 @@ pub async fn run_alliance_deep_audit(
     state: State<'_, FcState>,
     alliance_query: String,
     force_refresh: Option<bool>,
+    audit_mode: Option<String>,
 ) -> Result<DeepAuditReport, String> {
     let (alliance_id, alliance_name, ticker) =
         scouting::resolve_alliance_identity(&alliance_query).await?;
@@ -1386,10 +1409,15 @@ pub async fn run_alliance_deep_audit(
         format!("{} [{}]", alliance_name, ticker)
     };
 
+    let clean_mode = match audit_mode.as_deref() {
+        Some(m) if m.eq_ignore_ascii_case("deep") => "deep",
+        _ => "quick",
+    };
+
     let now = now_epoch();
     let bypass_cache = force_refresh.unwrap_or(false);
 
-    // 1. Check 6-hour local SQLite cache first (require v2 multi-page HD/Coalition compiler)
+    // 1. Check 6-hour local SQLite cache first (require v3 Engine; a cached "deep" report satisfies "quick" too)
     if !bypass_cache {
         let cached_json = state
             .conn
@@ -1398,7 +1426,9 @@ pub async fn run_alliance_deep_audit(
             .and_then(|c| db::get_cached_alliance_audit(&c, alliance_id, now, 6 * 3600));
         if let Some(raw) = cached_json {
             if let Ok(mut rep) = serde_json::from_str::<DeepAuditReport>(&raw) {
-                if rep.compiler_version >= 2 {
+                let mode_ok = rep.audit_mode == clean_mode
+                    || (clean_mode == "quick" && rep.audit_mode == "deep");
+                if rep.compiler_version >= 3 && mode_ok {
                     rep.cached_from_db = true;
                     return Ok(rep);
                 }
@@ -1406,18 +1436,27 @@ pub async fn run_alliance_deep_audit(
         }
     }
 
-    // Load ESI sov map so we can separate Home Defense (in-sov) vs away deployments
+    // Load ESI sov map & recorded hubs for Regional Home Defense (HD) footprint
     let activity = ensure_universe_activity(&state).await?;
+    let recorded_hubs = state
+        .conn
+        .lock()
+        .ok()
+        .and_then(|c| db::list_recorded_hubs(&c).ok())
+        .unwrap_or_default();
 
-    // 2. Compile multi-page battle-spread PvP killmails with live progress events
+    // 2. Run v3 Two-Pass Battle Expansion + Fit Fingerprinting + ESI group_id Compiler
     let app_clone = app.clone();
     let label_clone = label.clone();
-    let report = scouting::run_alliance_deep_audit_with_progress(
+    let report = scouting::run_alliance_deep_audit_v3(
+        &state.conn,
         alliance_id,
         &alliance_name,
         &ticker,
+        clean_mode,
         &activity.sov_alliance,
-        move |done, total| {
+        &recorded_hubs,
+        move |done, total, phase| {
             let _ = app_clone.emit(
                 "alliance-audit-progress",
                 AllianceAuditProgressPayload {
@@ -1425,6 +1464,7 @@ pub async fn run_alliance_deep_audit(
                     label: label_clone.clone(),
                     done,
                     total,
+                    phase: phase.to_string(),
                 },
             );
         },
@@ -1586,6 +1626,139 @@ pub async fn export_deep_audit_to_sheet(
     integrations::push_audit_to_google_sheet(&cfg.sheets_webapp_url, &payload, should_open).await
 }
 
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharacterAffiliationLookup {
+    pub character_name: String,
+    pub character_id: String,
+    pub corporation_id: String,
+    pub alliance_id: String,
+}
+
+fn resolve_evemetro_identity(state: &FcState, cfg: &IntegrationsConfig) -> EveMetroIdentity {
+    let sso = state.sso_auth.lock().ok().and_then(|a| a.clone());
+
+    let pick = |manual: &str, sso_val: Option<i64>| -> Option<String> {
+        let m = manual.trim();
+        if !m.is_empty() && m != "0" {
+            return Some(m.to_string());
+        }
+        sso_val.filter(|&v| v > 0).map(|v| v.to_string())
+    };
+
+    EveMetroIdentity {
+        character_id: pick(&cfg.evemetro_character_id, sso.as_ref().map(|a| a.character_id)),
+        corporation_id: pick(&cfg.evemetro_corporation_id, sso.as_ref().map(|a| a.corporation_id)),
+        alliance_id: pick(&cfg.evemetro_alliance_id, sso.as_ref().map(|a| a.alliance_id)),
+    }
+}
+
+#[tauri::command]
+pub async fn test_evemetro_bridge(
+    state: State<'_, FcState>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    character_id: Option<String>,
+    corporation_id: Option<String>,
+    alliance_id: Option<String>,
+) -> Result<EveMetroTestResult, String> {
+    let mut cfg = state
+        .integrations_cfg
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+    if let Some(u) = api_url {
+        cfg.evemetro_api_url = u;
+    }
+    if let Some(k) = api_key {
+        cfg.evemetro_api_key = k;
+    }
+    if let Some(cid) = character_id {
+        cfg.evemetro_character_id = cid;
+    }
+    if let Some(crp) = corporation_id {
+        cfg.evemetro_corporation_id = crp;
+    }
+    if let Some(aid) = alliance_id {
+        cfg.evemetro_alliance_id = aid;
+    }
+
+    let identity = resolve_evemetro_identity(&state, &cfg);
+    integrations::test_evemetro_connection(&cfg.evemetro_api_url, &cfg.evemetro_api_key, &identity)
+        .await
+}
+
+#[tauri::command]
+pub async fn lookup_eve_character_ids(
+    character_name: String,
+) -> Result<CharacterAffiliationLookup, String> {
+    let clean = character_name.trim();
+    if clean.is_empty() {
+        return Err("Enter an EVE character name to look up IDs.".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("EVE-FC-Target-Priority-Overlay/0.8.0 (EVE Metro ID Lookup)")
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let id_resp = client
+        .post("https://esi.evetech.net/latest/universe/ids/?datasource=tranquility")
+        .json(&vec![clean.to_string()])
+        .send()
+        .await
+        .map_err(|e| format!("ESI /universe/ids/ failed: {}", e))?;
+    if !id_resp.status().is_success() {
+        return Err(format!("ESI /universe/ids/ returned HTTP {}", id_resp.status()));
+    }
+    let id_json: serde_json::Value = id_resp.json().await.map_err(|e| e.to_string())?;
+    let hit = id_json
+        .get("characters")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .ok_or_else(|| format!("Character '{}' not found in EVE Online.", clean))?;
+
+    let char_id = hit.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+    let resolved_name = hit
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(clean)
+        .to_string();
+    if char_id <= 0 {
+        return Err(format!("Invalid character ID for '{}'.", clean));
+    }
+
+    let aff_resp = client
+        .post("https://esi.evetech.net/latest/characters/affiliation/?datasource=tranquility")
+        .json(&vec![char_id])
+        .send()
+        .await
+        .map_err(|e| format!("ESI /characters/affiliation/ failed: {}", e))?;
+    if !aff_resp.status().is_success() {
+        return Err(format!(
+            "ESI /characters/affiliation/ returned HTTP {}",
+            aff_resp.status()
+        ));
+    }
+    let aff_arr: Vec<serde_json::Value> = aff_resp.json().await.map_err(|e| e.to_string())?;
+    let first = aff_arr.first();
+    let corp_id = first
+        .and_then(|v| v.get("corporation_id"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let ally_id = first
+        .and_then(|v| v.get("alliance_id"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    Ok(CharacterAffiliationLookup {
+        character_name: resolved_name,
+        character_id: char_id.to_string(),
+        corporation_id: if corp_id > 0 { corp_id.to_string() } else { String::new() },
+        alliance_id: if ally_id > 0 { ally_id.to_string() } else { String::new() },
+    })
+}
+
 #[tauri::command]
 pub async fn fetch_nexum_maps(
     base_url: String,
@@ -1672,12 +1845,18 @@ pub async fn sync_shortcuts_now(
         }
     }
 
-    // 3. Optional EVE Metro Plug-In
-    if !cfg.evemetro_api_url.trim().is_empty() {
-        match integrations::fetch_evemetro_edges(&cfg.evemetro_api_url, &cfg.evemetro_api_key).await
+    // 3. EVE Metro Authenticated Pochven API (`POST /connections` with `x-api-key` + Entity IDs)
+    if !cfg.evemetro_api_key.trim().is_empty() {
+        let identity = resolve_evemetro_identity(&state, &cfg);
+        match integrations::fetch_evemetro_edges(
+            &cfg.evemetro_api_url,
+            &cfg.evemetro_api_key,
+            &identity,
+        )
+        .await
         {
             Ok(edges) => {
-                notes.push(format!("EVE Metro: synced {} connections", edges.len()));
+                notes.push(format!("EVE Metro: synced {} Pochven connections", edges.len()));
                 new_edges.extend(edges);
             }
             Err(e) => notes.push(format!("EVE Metro error: {}", e)),

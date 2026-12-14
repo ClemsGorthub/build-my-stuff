@@ -301,7 +301,9 @@ interface DoctrineCompRow {
   hd_engagements?: number;
   avg_alliance_pilots: number;
   top_hulls: NameCount[];
+  logi_hulls?: NameCount[];
   support_hulls?: NameCount[];
+  fit_fingerprint?: string;
 }
 
 interface CoalitionWingRow {
@@ -315,6 +317,7 @@ interface AllianceAuditProgressPayload {
   label: string;
   done: number;
   total: number;
+  phase?: string;
 }
 
 interface DeepAuditReport {
@@ -343,17 +346,21 @@ interface DeepAuditReport {
   limitations: string[];
   scout_checklist: string[];
   killmails: AuditedKillmailRow[];
+  audit_mode?: string;
   compiler_version?: number;
   alliance_kills_count?: number;
   alliance_losses_count?: number;
   hd_core_hulls?: NameCount[];
   qrf_hulls?: NameCount[];
   mainline_hulls?: NameCount[];
+  logi_hulls?: NameCount[];
   support_logi_hulls?: NameCount[];
   krab_loss_hulls?: NameCount[];
   doctrine_comps?: DoctrineCompRow[];
   coalition_wings?: CoalitionWingRow[];
   active_hotspots?: NameCount[];
+  km_cache_hits?: number;
+  home_regions_count?: number;
   cached_from_db?: boolean;
 }
 
@@ -380,9 +387,28 @@ interface IntegrationsConfig {
   nexum_map_ids: string[];
   evemetro_api_url: string;
   evemetro_api_key: string;
+  evemetro_character_id: string;
+  evemetro_corporation_id: string;
+  evemetro_alliance_id: string;
   use_shortcuts_default: boolean;
   fleet_ship_size: string;
   skip_crit_eol: boolean;
+}
+
+interface EveMetroTestResult {
+  ok: boolean;
+  access: boolean;
+  edge_count: number;
+  pochven_systems: number;
+  used_ids: string;
+  message: string;
+}
+
+interface CharacterAffiliationLookup {
+  character_name: string;
+  character_id: string;
+  corporation_id: string;
+  alliance_id: string;
 }
 
 interface NexumMapSummary {
@@ -472,6 +498,12 @@ const btnClearSim = document.getElementById("btn-clear-sim") as HTMLButtonElemen
 const nexumMapsChips = document.getElementById("nexum-maps-chips")!;
 const cfgMetroUrl = document.getElementById("cfg-metro-url") as HTMLInputElement;
 const cfgMetroKey = document.getElementById("cfg-metro-key") as HTMLInputElement;
+const cfgMetroCharSearch = document.getElementById("cfg-metro-char-search") as HTMLInputElement;
+const btnLookupMetroIds = document.getElementById("btn-lookup-metro-ids") as HTMLButtonElement;
+const cfgMetroCharId = document.getElementById("cfg-metro-char-id") as HTMLInputElement;
+const cfgMetroCorpId = document.getElementById("cfg-metro-corp-id") as HTMLInputElement;
+const cfgMetroAllyId = document.getElementById("cfg-metro-ally-id") as HTMLInputElement;
+const btnTestMetro = document.getElementById("btn-test-metro") as HTMLButtonElement;
 const cfgUseShortcuts = document.getElementById("cfg-use-shortcuts") as HTMLInputElement;
 const cfgShipSize = document.getElementById("cfg-ship-size") as HTMLSelectElement;
 const cfgSkipCrit = document.getElementById("cfg-skip-crit") as HTMLInputElement;
@@ -560,6 +592,7 @@ const whTbody = document.getElementById("wh-tbody")!;
 const reconTitle = document.getElementById("recon-title")!;
 const btnToggleAlliance = document.getElementById("btn-toggle-alliance") as HTMLButtonElement;
 const btnDeepAudit = document.getElementById("btn-deep-audit") as HTMLButtonElement;
+const btnDeep30d = document.getElementById("btn-deep-30d") as HTMLButtonElement;
 const btnAuditSheet = document.getElementById("btn-audit-sheet") as HTMLButtonElement;
 const btnCopyBrief = document.getElementById("btn-copy-brief") as HTMLButtonElement;
 const btnCopyCsv = document.getElementById("btn-copy-csv") as HTMLButtonElement;
@@ -605,6 +638,7 @@ const auditHeader = document.getElementById("audit-header")!;
 const auditConfPill = document.getElementById("audit-conf-pill")!;
 const auditSpan = document.getElementById("audit-span")!;
 const sheetStatusBar = document.getElementById("sheet-status-bar")!;
+const btnUpgradeDeep30d = document.getElementById("btn-upgrade-deep-30d") as HTMLButtonElement;
 const btnRecompileAudit = document.getElementById("btn-recompile-audit") as HTMLButtonElement;
 const auditMetrics = document.getElementById("audit-metrics")!;
 const auditDoctrines = document.getElementById("audit-doctrines")!;
@@ -654,8 +688,11 @@ let integConfig: IntegrationsConfig = {
   nexum_base_url: "https://eve-nexum.com",
   nexum_api_key: "",
   nexum_map_ids: [],
-  evemetro_api_url: "",
+  evemetro_api_url: "https://api.evemetro.com/connections",
   evemetro_api_key: "",
+  evemetro_character_id: "",
+  evemetro_corporation_id: "",
+  evemetro_alliance_id: "",
   use_shortcuts_default: true,
   fleet_ship_size: "medium",
   skip_crit_eol: true,
@@ -1012,8 +1049,11 @@ async function loadIntegrationsConfig() {
     cfgNexumUrl.value = integConfig.nexum_base_url || "https://eve-nexum.com";
     cfgNexumKey.value = integConfig.nexum_api_key || "";
     selectedNexumMapIds = [...(integConfig.nexum_map_ids || [])];
-    cfgMetroUrl.value = integConfig.evemetro_api_url || "";
+    cfgMetroUrl.value = integConfig.evemetro_api_url || "https://api.evemetro.com/connections";
     cfgMetroKey.value = integConfig.evemetro_api_key || "";
+    cfgMetroCharId.value = integConfig.evemetro_character_id || "";
+    cfgMetroCorpId.value = integConfig.evemetro_corporation_id || "";
+    cfgMetroAllyId.value = integConfig.evemetro_alliance_id || "";
     cfgUseShortcuts.checked = integConfig.use_shortcuts_default;
     cfgShipSize.value = integConfig.fleet_ship_size || "medium";
     cfgSkipCrit.checked = integConfig.skip_crit_eol;
@@ -1037,8 +1077,11 @@ async function saveIntegrationsFromUi(): Promise<IntegrationsConfig> {
     nexum_base_url: cfgNexumUrl.value.trim() || "https://eve-nexum.com",
     nexum_api_key: cfgNexumKey.value.trim(),
     nexum_map_ids: selectedNexumMapIds,
-    evemetro_api_url: cfgMetroUrl.value.trim(),
+    evemetro_api_url: cfgMetroUrl.value.trim() || "https://api.evemetro.com/connections",
     evemetro_api_key: cfgMetroKey.value.trim(),
+    evemetro_character_id: cfgMetroCharId.value.trim(),
+    evemetro_corporation_id: cfgMetroCorpId.value.trim(),
+    evemetro_alliance_id: cfgMetroAllyId.value.trim(),
     use_shortcuts_default: cfgUseShortcuts.checked,
     fleet_ship_size: cfgShipSize.value,
     skip_crit_eol: cfgSkipCrit.checked,
@@ -1089,6 +1132,56 @@ btnTestSheet.addEventListener("click", async () => {
     setIntegStatus(String(err), true);
   } finally {
     btnTestSheet.disabled = false;
+  }
+});
+
+
+btnLookupMetroIds.addEventListener("click", async () => {
+  const name = cfgMetroCharSearch.value.trim();
+  if (!name) {
+    setIntegStatus("Enter an EVE character name in the lookup box first.", true);
+    cfgMetroCharSearch.focus();
+    return;
+  }
+  btnLookupMetroIds.disabled = true;
+  setIntegStatus(`Looking up ESI Character, Corp & Alliance IDs for '${name}'...`);
+  try {
+    const res = await invoke<CharacterAffiliationLookup>("lookup_eve_character_ids", {
+      characterName: name,
+    });
+    cfgMetroCharId.value = res.character_id;
+    cfgMetroCorpId.value = res.corporation_id;
+    cfgMetroAllyId.value = res.alliance_id;
+    await saveIntegrationsFromUi();
+    setIntegStatus(
+      `✓ Filled & saved IDs for ${res.character_name} (Char ${res.character_id}${
+        res.corporation_id ? `, Corp ${res.corporation_id}` : ""
+      }${res.alliance_id ? `, Ally ${res.alliance_id}` : ""}).`
+    );
+  } catch (err) {
+    setIntegStatus(String(err), true);
+  } finally {
+    btnLookupMetroIds.disabled = false;
+  }
+});
+
+btnTestMetro.addEventListener("click", async () => {
+  btnTestMetro.disabled = true;
+  setIntegStatus("Testing EVE Metro POST /connections (x-api-key + entity IDs)...");
+  try {
+    await saveIntegrationsFromUi();
+    const res = await invoke<EveMetroTestResult>("test_evemetro_bridge", {
+      apiUrl: cfgMetroUrl.value.trim() || "https://api.evemetro.com/connections",
+      apiKey: cfgMetroKey.value.trim(),
+      characterId: cfgMetroCharId.value.trim(),
+      corporationId: cfgMetroCorpId.value.trim(),
+      allianceId: cfgMetroAllyId.value.trim(),
+    });
+    setIntegStatus(`✓ ${res.message}`);
+  } catch (err) {
+    setIntegStatus(String(err), true);
+  } finally {
+    btnTestMetro.disabled = false;
   }
 });
 
@@ -1333,21 +1426,23 @@ function renderRegionShipMeta(meta: RegionShipMetaReport) {
       </div>
       <div style="display:flex;gap:3px;flex-shrink:0;">
         <button class="btn secondary tiny btn-ally-dossier" title="Open 7x24 UTC Alliance Dossier">Dossier</button>
-        <button class="btn purple tiny btn-ally-audit" title="Compile Alliance QRF &amp; Mainline Doctrines (up to 150 PvP killmails, cached 6h)">Compile Doctrines</button>
+        <button class="btn purple tiny btn-ally-audit" title="Quick Doctrine Compile (~15s)">Quick</button>
+        <button class="btn danger tiny btn-ally-deep30" title="Full Deep 30-Day Dossier: Two-Pass Battle Expansion + Logi + Fit Fingerprinting">30d</button>
       </div>
     `;
 
     const openDossier = () => {
       void loadAllianceRecon(String(a.alliance_id));
     };
-    const openAudit = async () => {
+    const openAudit = async (mode: "quick" | "deep") => {
       await loadAllianceRecon(String(a.alliance_id));
-      await executeDeepAudit(false);
+      await executeDeepAudit(false, false, mode);
     };
 
     row.querySelector(".meta-ally-link")?.addEventListener("click", openDossier);
     row.querySelector(".btn-ally-dossier")?.addEventListener("click", openDossier);
-    row.querySelector(".btn-ally-audit")?.addEventListener("click", () => void openAudit());
+    row.querySelector(".btn-ally-audit")?.addEventListener("click", () => void openAudit("quick"));
+    row.querySelector(".btn-ally-deep30")?.addEventListener("click", () => void openAudit("deep"));
 
     shipMetaBody.appendChild(row);
   }
@@ -1633,6 +1728,8 @@ async function runRouteAhead(destName: string) {
 
       const viaHtml = isWh
         ? `<span class="pill pill-purple">${esc(h.shortcut_source || "WH")}</span>`
+        : h.shortcut_source === "POCHVEN"
+        ? `<span class="pill pill-hot">POCHVEN</span>`
         : h.hop_kind === "START"
         ? `<span class="muted">START</span>`
         : `<span class="muted">Gate</span>`;
@@ -1990,6 +2087,7 @@ async function loadSystemRecon(systemName: string) {
     selectedSystemRecon = rep;
     selectedAllianceRecon = null;
     btnDeepAudit.disabled = false;
+    btnDeep30d.disabled = !(rep.sov_alliance_id > 0);
     btnAuditSheet.disabled = false;
     btnCopyBrief.disabled = false;
     btnCopyCsv.disabled = false;
@@ -2014,6 +2112,7 @@ async function loadAllianceRecon(query: string) {
     selectedAllianceRecon = rep;
     selectedSystemRecon = null;
     btnDeepAudit.disabled = false;
+    btnDeep30d.disabled = false;
     btnAuditSheet.disabled = false;
     btnCopyBrief.disabled = false;
     btnCopyCsv.disabled = false;
@@ -2292,33 +2391,56 @@ function renderAllianceReconCard(rep: AllianceReconReport) {
 }
 
 // --- 6. On-Demand System Deep Audit + Export to Google Sheet ---
-async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false) {
-  // Branch A: Full Alliance Doctrine & QRF Compiler (+ optional Google Sheet push)
+function syncAuditButtonsState() {
+  const hasTarget = Boolean(selectedSystemRecon || selectedAllianceRecon);
+  btnDeepAudit.disabled = !hasTarget;
+  btnDeep30d.disabled =
+    !selectedAllianceRecon && !(selectedSystemRecon && selectedSystemRecon.sov_alliance_id > 0);
+  btnAuditSheet.disabled = !hasTarget;
+}
+
+async function executeDeepAudit(
+  forcePushSheet: boolean,
+  forceRecompile = false,
+  auditMode: "quick" | "deep" = "quick"
+) {
+  // If user clicks "Deep 30d" while viewing a System Recon, switch to its Sov Alliance automatically!
+  if (auditMode === "deep" && selectedSystemRecon && !selectedAllianceRecon && selectedSystemRecon.sov_alliance_id > 0) {
+    await loadAllianceRecon(String(selectedSystemRecon.sov_alliance_id));
+  }
+
+  // Branch A: v3 Full Alliance Doctrine, Fit Fingerprinting & Coalition Compiler (+ optional Google Sheet push)
   if (!selectedSystemRecon && selectedAllianceRecon) {
     const ally = selectedAllianceRecon;
     const label = `${ally.alliance_name} [${ally.ticker}]`;
+    const isDeep = auditMode === "deep";
     btnDeepAudit.disabled = true;
+    btnDeep30d.disabled = true;
     btnAuditSheet.disabled = true;
     btnRecompileAudit.disabled = true;
+    btnUpgradeDeep30d.disabled = true;
     auditCard.classList.add("visible");
     auditCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
     sheetStatusBar.classList.remove("err");
     sheetStatusBar.textContent = "";
 
-    let audit =
-      !forceRecompile &&
+    const cachedMatchesMode =
       latestDeepAudit &&
       latestDeepAudit.audit_scope === "ALLIANCE" &&
-      latestDeepAudit.system_id === ally.alliance_id
-        ? latestDeepAudit
-        : null;
+      latestDeepAudit.system_id === ally.alliance_id &&
+      (latestDeepAudit.audit_mode === auditMode ||
+        (auditMode === "quick" && latestDeepAudit.audit_mode === "deep"));
+
+    let audit = !forceRecompile && cachedMatchesMode ? latestDeepAudit : null;
 
     try {
       if (!audit) {
-        btnDeepAudit.textContent = "Compiling...";
-        auditHeader.textContent = `ALLIANCE DOCTRINE COMPILER: ${label} — Scanning up to 5 pages of kills + losses & compiling HD/Mainline doctrines...`;
-        auditConfPill.textContent = "COMPILING";
-        auditSpan.textContent = "Checking 6h local SQLite cache / pulling zKillboard + ESI killmails...";
+        btnDeepAudit.textContent = isDeep ? "Deep 30d..." : "Compiling...";
+        auditHeader.textContent = `ALLIANCE DOCTRINE ENGINE v3 (${isDeep ? "DEEP 30D" : "QUICK"}): ${label} — Initializing...`;
+        auditConfPill.textContent = "RUNNING";
+        auditSpan.textContent = isDeep
+          ? "Scanning 10 kill pages + 5 loss pages, Two-Pass Battle Expansion, ESI ship groups & Fit Fingerprinting..."
+          : "Checking local cache / scanning 5 kill pages + 2 loss pages + Fit Fingerprinting...";
         auditMetrics.innerHTML = "";
         auditDoctrines.innerHTML = "";
         auditBreakdowns.innerHTML = "";
@@ -2327,6 +2449,7 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
         audit = await invoke<DeepAuditReport>("run_alliance_deep_audit", {
           allianceQuery: String(ally.alliance_id),
           forceRefresh: forceRecompile,
+          auditMode,
         });
         latestDeepAudit = audit;
         renderDeepAudit(audit);
@@ -2343,7 +2466,7 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
           return;
         }
         btnAuditSheet.textContent = "Exporting...";
-        sheetStatusBar.textContent = "Pushing Alliance Doctrine Audit (summary, 7×24 matrix & killmails) to Google Sheets...";
+        sheetStatusBar.textContent = "Pushing v3 Alliance Doctrine Audit (doctrines, fit fingerprints, Logi & Coalition wings) to Google Sheets...";
         const compiledCoreHulls = (
           (audit.hd_core_hulls && audit.hd_core_hulls.length > 0
             ? audit.hd_core_hulls
@@ -2363,7 +2486,7 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
         const reconPayload = {
           system_id: ally.alliance_id,
           system_name: label,
-          region_name: `Alliance-Wide (${ally.sov_system_count} Sov)`,
+          region_name: `Alliance-Wide (${ally.sov_system_count} Sov • ${audit.home_regions_count ?? 0} Home Reg)`,
           security_status: -1.0,
           sov_alliance_name: label,
           is_blue_sov: ally.is_blue_alliance,
@@ -2399,9 +2522,9 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
     } finally {
       btnDeepAudit.textContent = "Deep Audit";
       btnAuditSheet.textContent = "Audit → Sheet";
-      btnDeepAudit.disabled = !selectedSystemRecon && !selectedAllianceRecon;
-      btnAuditSheet.disabled = !selectedSystemRecon && !selectedAllianceRecon;
+      syncAuditButtonsState();
       btnRecompileAudit.disabled = false;
+      btnUpgradeDeep30d.disabled = false;
     }
     return;
   }
@@ -2412,6 +2535,7 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
   const sysName = recon.system_name;
 
   btnDeepAudit.disabled = true;
+  btnDeep30d.disabled = true;
   btnAuditSheet.disabled = true;
   auditCard.classList.add("visible");
   auditCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -2477,32 +2601,50 @@ async function executeDeepAudit(forcePushSheet: boolean, forceRecompile = false)
   } finally {
     btnDeepAudit.textContent = "Deep Audit";
     btnAuditSheet.textContent = "Audit → Sheet";
-    btnDeepAudit.disabled = !selectedSystemRecon && !selectedAllianceRecon;
-    btnAuditSheet.disabled = !selectedSystemRecon && !selectedAllianceRecon;
+    syncAuditButtonsState();
   }
 }
 
-btnDeepAudit.addEventListener("click", () => void executeDeepAudit(false, false));
-btnAuditSheet.addEventListener("click", () => void executeDeepAudit(true, false));
-btnRecompileAudit.addEventListener("click", () => void executeDeepAudit(false, true));
+btnDeepAudit.addEventListener("click", () => void executeDeepAudit(false, false, "quick"));
+btnDeep30d.addEventListener("click", () => void executeDeepAudit(false, false, "deep"));
+btnAuditSheet.addEventListener("click", () => {
+  const mode = latestDeepAudit?.audit_mode === "deep" ? "deep" : "quick";
+  void executeDeepAudit(true, false, mode);
+});
+btnRecompileAudit.addEventListener("click", () => {
+  const mode = latestDeepAudit?.audit_mode === "deep" ? "deep" : "quick";
+  void executeDeepAudit(false, true, mode);
+});
+btnUpgradeDeep30d.addEventListener("click", () => void executeDeepAudit(false, true, "deep"));
 
 function renderDeepAudit(rep: DeepAuditReport) {
   const isAlliance = rep.audit_scope === "ALLIANCE";
+  const isDeep = rep.audit_mode === "deep";
   auditCard.classList.add("visible");
   btnRecompileAudit.style.display = isAlliance ? "inline-block" : "none";
-  const cacheTag = isAlliance && rep.cached_from_db ? " • Cached (6h)" : "";
-  auditHeader.textContent = `${isAlliance ? "ALLIANCE DOCTRINE COMPILER" : "DEEP AUDIT"}: ${rep.system_name} (${rep.retrieved_utc}${cacheTag})`;
+  btnUpgradeDeep30d.style.display = isAlliance && !isDeep ? "inline-block" : "none";
+
+  const modeBadge = isAlliance ? (isDeep ? "DEEP 30D" : "QUICK") : "";
+  const cacheTag = isAlliance && rep.cached_from_db ? " • Cached" : "";
+  const kmCacheNote =
+    isAlliance && (rep.km_cache_hits ?? 0) > 0
+      ? ` • ${rep.km_cache_hits} KMs from local DB`
+      : "";
+
+  auditHeader.textContent = isAlliance
+    ? `ALLIANCE DOCTRINE ENGINE v3 [${modeBadge}]: ${rep.system_name} (${rep.retrieved_utc}${cacheTag})`
+    : `DEEP AUDIT: ${rep.system_name} (${rep.retrieved_utc})`;
   auditConfPill.textContent = rep.confidence_tier;
   auditConfPill.className = `pill ${confPillClass(rep.confidence_tier)}`;
-  auditSpan.textContent = `Compiled ${rep.audited_pvp_count} PvP killmails (${rep.oldest_km_utc} → ${rep.newest_km_utc}) • ${rep.total_zkb_fetched} zKB records (${rep.npc_kills_excluded} NPC excluded, ${rep.solo_kills_count} solo)`;
+  auditSpan.textContent = `Reconstructed ${rep.estimated_engagements} battles from ${rep.audited_pvp_count} PvP KMs (${rep.oldest_km_utc} → ${rep.newest_km_utc}) • ${rep.total_zkb_fetched} zKB scanned (${rep.npc_kills_excluded} NPC, ${rep.solo_kills_count} solo excl.${kmCacheNote})`;
 
   if (isAlliance) {
     const kCnt = rep.alliance_kills_count ?? 0;
     const lCnt = rep.alliance_losses_count ?? 0;
     auditMetrics.innerHTML = `
-      <div class="stat-box"><div class="stat-val">${rep.unique_pilots}</div><div class="stat-lbl">Active Alliance Pilots</div></div>
-      <div class="stat-box"><div class="stat-val">${rep.estimated_engagements}</div><div class="stat-lbl">Engagements (Sys+15m)</div></div>
-      <div class="stat-box"><div class="stat-val" style="color:#3fb950;">${kCnt} <span class="muted">/</span> <span style="color:#ff7b72;">${lCnt}</span></div><div class="stat-lbl">Alliance Kills / Losses</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.unique_pilots}</div><div class="stat-lbl">Unique Alliance Pilots</div></div>
+      <div class="stat-box"><div class="stat-val">${rep.estimated_engagements}</div><div class="stat-lbl">Battles (Sys+30m)</div></div>
+      <div class="stat-box"><div class="stat-val" style="color:#3fb950;">${kCnt} <span class="muted">/</span> <span style="color:#ff7b72;">${lCnt}</span></div><div class="stat-lbl">Kills / Losses Sampled</div></div>
       <div class="stat-box"><div class="stat-val">${rep.total_isk_b}B</div><div class="stat-lbl">Mean ${rep.mean_isk_m}M / Med ${rep.median_isk_m}M</div></div>
     `;
   } else {
@@ -2514,7 +2656,7 @@ function renderDeepAudit(rep: DeepAuditReport) {
     `;
   }
 
-  // Compiled Fleet, Home Defense & Coalition Wings section (Alliance Compiler v2)
+  // Compiled Fleet, Home Defense, Fit Fingerprints, Logi & Coalition Wings (Alliance Compiler v3)
   const comps = rep.doctrine_comps ?? [];
   const wings = rep.coalition_wings ?? [];
   if (isAlliance && (comps.length > 0 || wings.length > 0)) {
@@ -2523,21 +2665,35 @@ function renderDeepAudit(rep: DeepAuditReport) {
     if (comps.length > 0) {
       const compRows = comps
         .map((c) => {
-          const isMain = c.tier.includes("MAINLINE");
-          const tierCls = isMain ? "pill-hot" : "pill-warm";
+          const tierCls =
+            c.tier.includes("DOCTRINE") || c.tier.includes("MAINLINE")
+              ? "pill-hot"
+              : c.tier.includes("STANDING")
+              ? "pill-cool"
+              : "pill-warm";
           const hullChips = c.top_hulls
             .map((h) => `<span class="ship-chip overlap">${esc(h.name)} (${h.count})</span>`)
             .join(" ");
-          const suppChips =
+          const logiLine =
+            c.logi_hulls && c.logi_hulls.length > 0
+              ? `<span class="pill pill-logi" style="margin-right:4px;">LOGI</span><span style="color:#7dd3fc;font-size:calc(9.5px * var(--font-scale, 1));">${c.logi_hulls
+                  .map((l) => `${esc(l.name)} (${l.count})`)
+                  .join(", ")}</span>`
+              : "";
+          const suppLine =
             c.support_hulls && c.support_hulls.length > 0
               ? `<span class="muted" style="font-size:calc(9px * var(--font-scale, 1));">Support: ${c.support_hulls
                   .map((s) => `${esc(s.name)} (${s.count})`)
                   .join(", ")}</span>`
               : "";
+          const fitLine = c.fit_fingerprint
+            ? `<div class="fit-fp-line">Fit: ${esc(c.fit_fingerprint)}</div>`
+            : "";
           const hdTag =
             (c.hd_engagements ?? 0) > 0
-              ? ` • <span style="color:#7ee787;">${c.hd_engagements} in-sov</span>`
+              ? ` • <span style="color:#7ee787;">${c.hd_engagements} HD</span>`
               : "";
+          const metaLine = [logiLine, suppLine].filter(Boolean).join(" &nbsp;•&nbsp; ");
           return `
             <div class="doctrine-comp-row" style="flex-direction:column;align-items:stretch;gap:2px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -2546,15 +2702,16 @@ function renderDeepAudit(rep: DeepAuditReport) {
                   <strong>${esc(c.label)}</strong>
                   ${hullChips}
                 </div>
-                <span class="muted" style="white-space:nowrap;">${c.engagements} fight${c.engagements === 1 ? "" : "s"}${hdTag} • avg ${c.avg_alliance_pilots}p</span>
+                <span class="muted" style="white-space:nowrap;">${c.engagements} battle${c.engagements === 1 ? "" : "s"}${hdTag} • avg ${c.avg_alliance_pilots}p</span>
               </div>
-              ${suppChips ? `<div>${suppChips}</div>` : ""}
+              ${fitLine}
+              ${metaLine ? `<div>${metaLine}</div>` : ""}
             </div>
           `;
         })
         .join("");
       sections.push(`
-        <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#f0c674;margin-bottom:2px;">Compiled Home Defense / Mainline (10+ / Caps) &amp; QRF Doctrines</div>
+        <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#f0c674;margin-bottom:2px;">Formed Doctrines (≥5 Core / ≥3 Caps·T3C·BLOPS), Standing &amp; QRF</div>
         ${compRows}
       `);
     }
@@ -2572,13 +2729,13 @@ function renderDeepAudit(rep: DeepAuditReport) {
                 <strong>${esc(w.alliance_name)}</strong>
                 ${wChips}
               </div>
-              <span class="muted" style="white-space:nowrap;">${w.shared_fights} shared fight${w.shared_fights === 1 ? "" : "s"}</span>
+              <span class="muted" style="white-space:nowrap;">${w.shared_fights} shared battle${w.shared_fights === 1 ? "" : "s"}</span>
             </div>
           `;
         })
         .join("");
       sections.push(`
-        <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#d2a8ff;margin-top:4px;margin-bottom:2px;">Coalition / Allied Support Wings (Co-Fighting on Same Grids)</div>
+        <div style="font-size:calc(10px * var(--font-scale, 1));font-weight:700;color:#d2a8ff;margin-top:4px;margin-bottom:2px;">Verified Coalition / Allied Support Wings (&lt;10% Hostile Filter)</div>
         ${wingRows}
       `);
     }
@@ -2600,11 +2757,12 @@ function renderDeepAudit(rep: DeepAuditReport) {
     const hdOrMain =
       (rep.hd_core_hulls?.length ?? 0) > 0
         ? renderNameList("Home Defense Core DPS", rep.hd_core_hulls ?? [], "#ff7b72")
-        : renderNameList("Mainline Core DPS (10+)", rep.mainline_hulls ?? [], "#ff7b72");
+        : renderNameList("Mainline Core DPS", rep.mainline_hulls ?? [], "#ff7b72");
     auditBreakdowns.innerHTML =
       hdOrMain +
       renderNameList("QRF Core DPS (2–9)", rep.qrf_hulls ?? [], "#f0c674") +
-      renderNameList("Support / Logi / Tackle", rep.support_logi_hulls ?? [], "#d2a8ff") +
+      renderNameList("Logi Wings (Kills+Losses)", rep.logi_hulls ?? [], "#7dd3fc") +
+      renderNameList("Tackle / Recon / EWAR", rep.support_logi_hulls ?? [], "#d2a8ff") +
       renderNameList("Common Losses / Krabs", rep.krab_loss_hulls ?? [], "#7ee787") +
       renderNameList("Active Kill Hotspots", rep.active_hotspots ?? [], "#79c0ff");
   } else {
@@ -2684,7 +2842,7 @@ btnCopyBrief.addEventListener("click", async () => {
         ? [
             `- **Alliance Doctrine Compile (${latestDeepAudit.audited_pvp_count} PvP KMs, ${latestDeepAudit.oldest_km_utc} → ${latestDeepAudit.newest_km_utc}):** ${latestDeepAudit.unique_pilots} active pilots, ${latestDeepAudit.estimated_engagements} fights (${latestDeepAudit.alliance_kills_count ?? 0}K / ${latestDeepAudit.alliance_losses_count ?? 0}L), Median ${latestDeepAudit.median_isk_m}M ISK`,
             (latestDeepAudit.doctrine_comps?.length ?? 0) > 0
-              ? `- **Compiled Doctrines:** ${(latestDeepAudit.doctrine_comps ?? []).slice(0, 4).map((c) => `[${c.tier}] ${c.label} (${c.engagements} fights, avg ${c.avg_alliance_pilots}p)`).join(" | ")}`
+              ? `- **Compiled Doctrines:** ${(latestDeepAudit.doctrine_comps ?? []).slice(0, 5).map((c) => `[${c.tier}] ${c.label}${c.fit_fingerprint ? ` (${c.fit_fingerprint})` : ""}${c.logi_hulls && c.logi_hulls.length > 0 ? ` + Logi: ${c.logi_hulls.slice(0, 2).map((l) => l.name).join("/")}` : ""} [${c.engagements}b, avg ${c.avg_alliance_pilots}p]`).join(" | ")}`
               : "",
             (latestDeepAudit.hd_core_hulls?.length ?? 0) > 0
               ? `- **Home Defense Core DPS:** ${(latestDeepAudit.hd_core_hulls ?? []).slice(0, 6).map((h) => `${h.name} (${h.count})`).join(", ")}`
@@ -3009,7 +3167,8 @@ listen("eve-intel-chat-event", () => {
 
 listen<AllianceAuditProgressPayload>("alliance-audit-progress", (event) => {
   const p = event.payload;
-  auditHeader.textContent = `ALLIANCE DOCTRINE COMPILER: ${p.label} — Compiling ${p.done} / ${p.total} PvP killmails...`;
+  const phaseStr = p.phase ? `${p.phase}` : "Compiling";
+  auditHeader.textContent = `ALLIANCE DOCTRINE ENGINE v3: ${p.label} — ${phaseStr} (${p.done} / ${p.total})`;
   const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
   auditConfPill.textContent = `${pct}%`;
 });

@@ -295,9 +295,31 @@ pub fn init_database(db_path: &Path) -> Result<Connection, String> {
             updated_epoch INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS eve_type_meta (
+            type_id INTEGER PRIMARY KEY,
+            type_name TEXT NOT NULL,
+            group_id INTEGER NOT NULL DEFAULT 0,
+            group_name TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS alliance_km_cache (
+            killmail_id INTEGER PRIMARY KEY,
+            timestamp_epoch INTEGER NOT NULL,
+            solar_system_id INTEGER NOT NULL,
+            total_value_isk REAL NOT NULL DEFAULT 0.0,
+            is_solo INTEGER NOT NULL DEFAULT 0,
+            victim_alliance_id INTEGER NOT NULL DEFAULT 0,
+            victim_corp_id INTEGER NOT NULL DEFAULT 0,
+            victim_char_id INTEGER NOT NULL DEFAULT 0,
+            victim_ship_type_id INTEGER NOT NULL DEFAULT 0,
+            fit_items_json TEXT NOT NULL DEFAULT '[]',
+            attackers_json TEXT NOT NULL DEFAULT '[]'
+        );
+
         CREATE INDEX IF NOT EXISTS idx_eve_systems_name ON eve_systems(system_name);
         CREATE INDEX IF NOT EXISTS idx_eve_systems_region ON eve_systems(region_id);
         CREATE INDEX IF NOT EXISTS idx_npc_kill_snapshots_epoch ON npc_kill_snapshots(snapshot_epoch);
+        CREATE INDEX IF NOT EXISTS idx_alliance_km_ts ON alliance_km_cache(timestamp_epoch);
 ",
     )
     .map_err(|e| format!("Failed to initialize schema: {}", e))?;
@@ -1863,4 +1885,209 @@ pub fn upsert_cached_alliance_audit(
     )
     .map_err(|e| format!("Failed to cache alliance audit: {}", e))?;
     Ok(())
+}
+
+
+// --- Permanent ESI Type Metadata Cache (Ship & Module group_id + name) ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedTypeMeta {
+    pub type_id: i64,
+    pub type_name: String,
+    pub group_id: i64,
+    pub group_name: String,
+}
+
+pub fn load_type_meta_batch(conn: &Connection, type_ids: &[i64]) -> HashMap<i64, CachedTypeMeta> {
+    let mut out = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT type_id, type_name, group_id, group_name FROM eve_type_meta WHERE type_id = ?1",
+    ) else {
+        return out;
+    };
+    for &tid in type_ids {
+        if tid <= 0 || out.contains_key(&tid) {
+            continue;
+        }
+        if let Ok(item) = stmt.query_row(params![tid], |r| {
+            Ok(CachedTypeMeta {
+                type_id: r.get(0)?,
+                type_name: r.get(1)?,
+                group_id: r.get(2)?,
+                group_name: r.get(3)?,
+            })
+        }) {
+            out.insert(tid, item);
+        }
+    }
+    out
+}
+
+pub fn upsert_type_meta_batch(conn: &Connection, items: &[CachedTypeMeta]) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare(
+            "INSERT OR REPLACE INTO eve_type_meta (type_id, type_name, group_id, group_name)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .map_err(|e| format!("Failed to prepare eve_type_meta insert: {}", e))?;
+    for it in items {
+        if it.type_id > 0 {
+            stmt.execute(params![it.type_id, it.type_name, it.group_id, it.group_name])
+                .map_err(|e| format!("Failed to upsert type meta: {}", e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Loads all cached `system_id -> region_id` mappings from `eve_systems` for Regional Home Defense detection.
+pub fn load_system_region_map(conn: &Connection) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT system_id, region_id FROM eve_systems WHERE region_id > 0") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+            for r in rows.flatten() {
+                out.insert(r.0, r.1);
+            }
+        }
+    }
+    out
+}
+
+// --- Incremental Local Killmail Summary Cache (Fast Repeat Compiles + 30-90d History) ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedKmAttacker {
+    pub char_id: i64,
+    pub corp_id: i64,
+    pub alliance_id: i64,
+    pub ship_type_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedKmItem {
+    pub item_type_id: i64,
+    pub flag: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedKillmailSummary {
+    pub killmail_id: i64,
+    pub timestamp_epoch: i64,
+    pub solar_system_id: i64,
+    pub total_value_isk: f64,
+    pub is_solo: bool,
+    pub victim_alliance_id: i64,
+    pub victim_corp_id: i64,
+    pub victim_char_id: i64,
+    pub victim_ship_type_id: i64,
+    pub fit_items: Vec<CachedKmItem>,
+    pub attackers: Vec<CachedKmAttacker>,
+}
+
+pub fn load_cached_killmails(
+    conn: &Connection,
+    km_ids: &[i64],
+) -> HashMap<i64, CachedKillmailSummary> {
+    let mut out = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT killmail_id, timestamp_epoch, solar_system_id, total_value_isk, is_solo,
+                victim_alliance_id, victim_corp_id, victim_char_id, victim_ship_type_id,
+                fit_items_json, attackers_json
+         FROM alliance_km_cache WHERE killmail_id = ?1",
+    ) else {
+        return out;
+    };
+
+    for &kid in km_ids {
+        if kid <= 0 || out.contains_key(&kid) {
+            continue;
+        }
+        if let Ok(row) = stmt.query_row(params![kid], |r| {
+            let solo_i: i64 = r.get(4)?;
+            let fit_json: String = r.get(9)?;
+            let att_json: String = r.get(10)?;
+            Ok(CachedKillmailSummary {
+                killmail_id: r.get(0)?,
+                timestamp_epoch: r.get(1)?,
+                solar_system_id: r.get(2)?,
+                total_value_isk: r.get(3)?,
+                is_solo: solo_i != 0,
+                victim_alliance_id: r.get(5)?,
+                victim_corp_id: r.get(6)?,
+                victim_char_id: r.get(7)?,
+                victim_ship_type_id: r.get(8)?,
+                fit_items: serde_json::from_str(&fit_json).unwrap_or_default(),
+                attackers: serde_json::from_str(&att_json).unwrap_or_default(),
+            })
+        }) {
+            out.insert(kid, row);
+        }
+    }
+    out
+}
+
+pub fn upsert_cached_killmails(
+    conn: &Connection,
+    rows: &[CachedKillmailSummary],
+    now_epoch: i64,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| format!("Failed to begin km cache transaction: {}", e))?;
+
+    let res: Result<(), String> = (|| {
+        {
+            let mut stmt = conn
+                .prepare(
+                    "INSERT OR REPLACE INTO alliance_km_cache (
+                        killmail_id, timestamp_epoch, solar_system_id, total_value_isk, is_solo,
+                        victim_alliance_id, victim_corp_id, victim_char_id, victim_ship_type_id,
+                        fit_items_json, attackers_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .map_err(|e| format!("Failed to prepare km cache insert: {}", e))?;
+
+            for k in rows {
+                let fit_json = serde_json::to_string(&k.fit_items).unwrap_or_else(|_| "[]".to_string());
+                let att_json = serde_json::to_string(&k.attackers).unwrap_or_else(|_| "[]".to_string());
+                stmt.execute(params![
+                    k.killmail_id,
+                    k.timestamp_epoch,
+                    k.solar_system_id,
+                    k.total_value_isk,
+                    if k.is_solo { 1 } else { 0 },
+                    k.victim_alliance_id,
+                    k.victim_corp_id,
+                    k.victim_char_id,
+                    k.victim_ship_type_id,
+                    fit_json,
+                    att_json
+                ])
+                .map_err(|e| format!("Failed to insert cached km: {}", e))?;
+            }
+        }
+        // Retain 90 days of incremental killmail summaries so DB stays compact
+        let prune_cutoff = now_epoch - (90 * 86_400);
+        let _ = conn.execute(
+            "DELETE FROM alliance_km_cache WHERE timestamp_epoch > 0 AND timestamp_epoch < ?1",
+            params![prune_cutoff],
+        );
+        Ok(())
+    })();
+
+    match res {
+        Ok(()) => {
+            conn.execute_batch("COMMIT;")
+                .map_err(|e| format!("Failed to commit km cache: {}", e))?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
+    }
 }
